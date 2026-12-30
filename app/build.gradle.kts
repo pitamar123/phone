@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseKeystoreFile = rootProject.file("standby-release.jks")
+
 android {
     namespace = "com.standbyclock.app"
     compileSdk = 35
@@ -11,10 +13,21 @@ android {
         applicationId = "com.standbyclock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (releaseKeystoreFile.exists()) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "standbyclock2026"
+                keyAlias = "standbyclock"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: "standbyclock2026"
+            }
+        }
     }
 
     buildTypes {
@@ -25,9 +38,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign release with debug key by default if no release keystore is configured
-            // so GitHub-built release APKs are directly installable on any Android device.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
         }
         debug {
             applicationIdSuffix = ".debug"

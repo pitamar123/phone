@@ -25,6 +25,8 @@ object MediaRepository {
         controlBridge = bridge
     }
 
+    fun liveStateValue(): NowPlayingState = _liveState.value
+
     fun updateLiveState(state: NowPlayingState) {
         _liveState.value = state
         if (!_demoEnabled.value) {

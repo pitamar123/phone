@@ -4,18 +4,20 @@ import android.service.dreams.DreamService
 import android.view.View
 import android.view.WindowManager
 import com.standbyclock.app.data.StandByPreferences
+import com.standbyclock.app.media.SpotifyBroadcastManager
 import com.standbyclock.app.ui.views.StandByRootView
 
 /**
  * Native Android Screen Saver (DreamService).
  * When selected in Settings -> Display -> Screen Saver -> "While charging",
- * Android launches this automatically whenever the phone charges, with zero background overhead.
+ * Android launches this automatically whenever the phone charges, with zero special permissions.
  */
 class StandByDreamService : DreamService() {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         StandByPreferences.init(this)
+        SpotifyBroadcastManager.register(this)
 
         isInteractive = true
         isFullscreen = true

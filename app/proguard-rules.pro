@@ -1,5 +1,4 @@
-# Preserve DreamService, NotificationListenerService, and BroadcastReceivers
+# Preserve DreamService, SpotifyBroadcastReceiver, and UI classes
 -keep class com.standbyclock.app.dream.** { *; }
 -keep class com.standbyclock.app.media.** { *; }
--keep class com.standbyclock.app.charging.** { *; }
 -keep class com.standbyclock.app.ui.** { *; }

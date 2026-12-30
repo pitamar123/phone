@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -13,6 +14,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.standbyclock.app.data.StandByPreferences
+import com.standbyclock.app.media.SpotifyBroadcastManager
 import com.standbyclock.app.ui.views.StandByRootView
 
 /**
@@ -21,12 +23,12 @@ import com.standbyclock.app.ui.views.StandByRootView
  */
 class StandByActivity : AppCompatActivity() {
 
-    private var launchedByCharger: Boolean = false
+    private var wasChargingOnStart: Boolean = false
 
     private val powerDisconnectedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_POWER_DISCONNECTED &&
-                launchedByCharger &&
+                wasChargingOnStart &&
                 StandByPreferences.config.value.autoCloseOnUnplug
             ) {
                 finish()
@@ -37,7 +39,9 @@ class StandByActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         StandByPreferences.init(this)
-        launchedByCharger = intent?.getBooleanExtra(EXTRA_LAUNCHED_BY_CHARGER, false) == true
+        SpotifyBroadcastManager.register(this)
+        wasChargingOnStart = isCurrentlyCharging() ||
+            intent?.getBooleanExtra(EXTRA_LAUNCHED_BY_CHARGER, false) == true
 
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         configureWindowForBedside()
@@ -49,15 +53,11 @@ class StandByActivity : AppCompatActivity() {
         enterImmersiveMode()
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_LAUNCHED_BY_CHARGER, false)) {
-            launchedByCharger = true
-        }
-    }
-
     override fun onStart() {
         super.onStart()
+        if (isCurrentlyCharging()) {
+            wasChargingOnStart = true
+        }
         val filter = IntentFilter(Intent.ACTION_POWER_DISCONNECTED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(powerDisconnectedReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -77,6 +77,13 @@ class StandByActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) enterImmersiveMode()
+    }
+
+    private fun isCurrentlyCharging(): Boolean {
+        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
     }
 
     private fun configureWindowForBedside() {

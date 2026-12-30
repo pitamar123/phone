@@ -7,6 +7,7 @@ data class NowPlayingState(
     val isPlaying: Boolean = false,
     val isSpotify: Boolean = false,
     val isDemo: Boolean = false,
+    val trackId: String = "",
     val packageName: String = "",
     val title: String = "",
     val artist: String = "",
@@ -36,46 +37,32 @@ data class NowPlayingState(
     }
 }
 
-data class MediaSessionCandidate(
-    val id: String,
-    val packageName: String,
-    val isPlaying: Boolean,
-    val hasMetadata: Boolean
-)
-
 object MediaLogic {
-    val SPOTIFY_PACKAGES: Set<String> = setOf(
-        "com.spotify.music",
-        "com.spotify.lite",
-        "com.spotify.tv.android"
-    )
+    private val TRACK_URI_REGEX = Regex("""spotify:track:([A-Za-z0-9]{15,32})""")
+    private val TRACK_URL_REGEX = Regex("""open\.spotify\.com/track/([A-Za-z0-9]{15,32})""")
+    private val RAW_ID_REGEX = Regex("""^[A-Za-z0-9]{20,24}$""")
 
-    fun isSpotifyPackage(packageName: String?): Boolean {
-        return packageName != null && SPOTIFY_PACKAGES.contains(packageName)
+    fun extractSpotifyTrackId(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        TRACK_URI_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+        TRACK_URL_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+        if (RAW_ID_REGEX.matches(trimmed)) return trimmed
+        return null
+    }
+
+    fun buildOEmbedUrl(trackId: String): String {
+        return "https://open.spotify.com/oembed?url=https%3A%2F%2Fopen.spotify.com%2Ftrack%2F$trackId"
     }
 
     /**
-     * Picks the best active media session:
-     * 1. Playing Spotify session
-     * 2. Paused Spotify session with metadata
-     * 3. Playing any other media session (unless spotifyOnly is true)
-     * 4. Paused any other media session with metadata (unless spotifyOnly is true)
+     * Spotify broadcasts `length` in milliseconds in newer versions and seconds in older docs.
+     * Values in 1..3600 (1 second to 60 minutes) are converted to milliseconds; larger values
+     * are treated as milliseconds directly.
      */
-    fun selectPreferredSession(
-        candidates: List<MediaSessionCandidate>,
-        spotifyOnly: Boolean
-    ): MediaSessionCandidate? {
-        val filtered = if (spotifyOnly) {
-            candidates.filter { isSpotifyPackage(it.packageName) }
-        } else {
-            candidates
-        }
-        if (filtered.isEmpty()) return null
-
-        return filtered.firstOrNull { isSpotifyPackage(it.packageName) && it.isPlaying }
-            ?: filtered.firstOrNull { isSpotifyPackage(it.packageName) && it.hasMetadata }
-            ?: filtered.firstOrNull { it.isPlaying }
-            ?: filtered.firstOrNull { it.hasMetadata }
+    fun normalizeDurationMs(rawLength: Long): Long {
+        if (rawLength <= 0L) return 0L
+        return if (rawLength in 1L..3_600L) rawLength * 1000L else rawLength
     }
 
     fun computeEstimatedPositionMs(

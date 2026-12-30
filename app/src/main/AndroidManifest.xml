@@ -1,14 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Optional instant auto-launch when charger connects -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Only used to fetch official Spotify album artwork via open.spotify.com/oembed -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <queries>
         <package android:name="com.spotify.music" />
@@ -49,7 +43,7 @@
             android:theme="@style/Theme.StandByClock.Fullscreen"
             android:turnScreenOn="true" />
 
-        <!-- Native Android Screen Saver (DreamService) for zero-overhead charging mode -->
+        <!-- Native Android Screen Saver (DreamService) for automatic charging mode -->
         <service
             android:name=".dream.StandByDreamService"
             android:exported="true"
@@ -64,34 +58,17 @@
                 android:resource="@xml/standby_dream" />
         </service>
 
-        <!-- NotificationListenerService to read live Spotify song, artist, album art & controls -->
-        <service
-            android:name=".media.SpotifyMediaListenerService"
-            android:exported="true"
-            android:label="@string/media_listener_label"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
-        <!-- Optional Charging Auto-Launch Foreground Service -->
-        <service
-            android:name=".charging.ChargingMonitorService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Monitors power connection events to launch the bedside charging clock automatically when plugged in." />
-        </service>
-
-        <!-- Restart ChargingMonitorService on device boot if user enabled Auto-Launch -->
+        <!-- Zero-permission receiver for Spotify's official Device Broadcast Status -->
         <receiver
-            android:name=".charging.BootCompletedReceiver"
+            android:name=".media.SpotifyBroadcastReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="com.spotify.music.metadatachanged" />
+                <action android:name="com.spotify.music.playbackstatechanged" />
+                <action android:name="com.spotify.mobile.android.metadatachanged" />
+                <action android:name="com.spotify.mobile.android.playbackstatechanged" />
+                <action android:name="com.android.music.metachanged" />
+                <action android:name="com.android.music.playstatechanged" />
             </intent-filter>
         </receiver>
 

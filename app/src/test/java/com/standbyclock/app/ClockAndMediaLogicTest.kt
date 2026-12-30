@@ -1,11 +1,9 @@
 package com.standbyclock.app
 
 import com.standbyclock.app.media.MediaLogic
-import com.standbyclock.app.media.MediaSessionCandidate
 import com.standbyclock.app.model.ClockFormatter
 import com.standbyclock.app.model.ClockTheme
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,33 +68,32 @@ class ClockAndMediaLogicTest {
     }
 
     @Test
-    fun selectPreferredSession_prioritizesSpotifyOverOtherPlayers() {
-        val youtube = MediaSessionCandidate("yt", "com.google.android.youtube", isPlaying = true, hasMetadata = true)
-        val spotifyPaused = MediaSessionCandidate("sp1", "com.spotify.music", isPlaying = false, hasMetadata = true)
-        val spotifyPlaying = MediaSessionCandidate("sp2", "com.spotify.music", isPlaying = true, hasMetadata = true)
-
+    fun extractSpotifyTrackId_handlesUriUrlAndRawId() {
         assertEquals(
-            "sp2",
-            MediaLogic.selectPreferredSession(listOf(youtube, spotifyPaused, spotifyPlaying), spotifyOnly = false)?.id
+            "2AT8iROs4FQueDv2c8q2Uk",
+            MediaLogic.extractSpotifyTrackId("spotify:track:2AT8iROs4FQueDv2c8q2Uk")
         )
         assertEquals(
-            "sp1",
-            MediaLogic.selectPreferredSession(listOf(youtube, spotifyPaused), spotifyOnly = false)?.id
+            "2AT8iROs4FQueDv2c8q2Uk",
+            MediaLogic.extractSpotifyTrackId("https://open.spotify.com/track/2AT8iROs4FQueDv2c8q2Uk?si=abc")
         )
         assertEquals(
-            "yt",
-            MediaLogic.selectPreferredSession(listOf(youtube), spotifyOnly = false)?.id
+            "2AT8iROs4FQueDv2c8q2Uk",
+            MediaLogic.extractSpotifyTrackId("2AT8iROs4FQueDv2c8q2Uk")
         )
-        assertNull(
-            MediaLogic.selectPreferredSession(listOf(youtube), spotifyOnly = true)
-        )
+        assertNull(MediaLogic.extractSpotifyTrackId("spotify:local:artist:album:track:123"))
+        assertNull(MediaLogic.extractSpotifyTrackId(""))
     }
 
     @Test
-    fun spotifyPackageDetection_recognizesMainAndLite() {
-        assertTrue(MediaLogic.isSpotifyPackage("com.spotify.music"))
-        assertTrue(MediaLogic.isSpotifyPackage("com.spotify.lite"))
-        assertFalse(MediaLogic.isSpotifyPackage("com.apple.android.music"))
+    fun normalizeDurationMs_handlesSecondsAndMilliseconds() {
+        assertEquals(201_000L, MediaLogic.normalizeDurationMs(201L))
+        assertEquals(201_000L, MediaLogic.normalizeDurationMs(201_000L))
+        assertEquals(0L, MediaLogic.normalizeDurationMs(-5L))
+        assertEquals(
+            "https://open.spotify.com/oembed?url=https%3A%2F%2Fopen.spotify.com%2Ftrack%2F2AT8iROs4FQueDv2c8q2Uk",
+            MediaLogic.buildOEmbedUrl("2AT8iROs4FQueDv2c8q2Uk")
+        )
     }
 
     @Test

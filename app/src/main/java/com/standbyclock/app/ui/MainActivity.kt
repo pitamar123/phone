@@ -1,13 +1,9 @@
 package com.standbyclock.app.ui
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.TypedValue
@@ -21,14 +17,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import com.standbyclock.app.R
-import com.standbyclock.app.charging.ChargingMonitorService
 import com.standbyclock.app.data.StandByPreferences
 import com.standbyclock.app.media.MediaRepository
-import com.standbyclock.app.media.SpotifyMediaListenerService
+import com.standbyclock.app.media.NowPlayingState
+import com.standbyclock.app.media.SpotifyBroadcastManager
 import com.standbyclock.app.model.ClockFontStyle
 import com.standbyclock.app.model.ClockTheme
 import com.standbyclock.app.model.DisplayLayoutMode
@@ -43,8 +37,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Companion setup & customization screen.
- * Guides the user through 1-tap Spotify access & charging activation, provides a live
- * interactive clock preview, and launches the full-screen StandBy bedside clock.
+ * Zero sensitive Android permissions: connects to Spotify via Spotify's built-in
+ * "Device Broadcast Status" and launches automatically while charging via Android Screen Saver.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -56,12 +50,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var previewClock: OverlapClockView
     private lateinit var previewSpotifyBadge: TextView
     private lateinit var spotifyStatusBadge: TextView
-    private lateinit var overlayStatusBadge: TextView
-    private lateinit var autoLaunchSwitch: SwitchCompat
     private lateinit var demoSwitch: SwitchCompat
     private lateinit var use24hSwitch: SwitchCompat
     private lateinit var nightDimSwitch: SwitchCompat
-    private lateinit var spotifyOnlySwitch: SwitchCompat
     private lateinit var autoCloseSwitch: SwitchCompat
     private lateinit var burnInSwitch: SwitchCompat
 
@@ -74,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         StandByPreferences.init(this)
+        SpotifyBroadcastManager.register(this)
 
         setContentView(buildRootLayout())
 
@@ -84,16 +76,10 @@ class MainActivity : AppCompatActivity() {
                 MediaRepository.demoEnabled
             ) { cfg, media, demo -> Triple(cfg, media, demo) }.collect { (cfg, media, demo) ->
                 updatingUi = true
-                renderConfig(cfg, media.isActive, media.title, media.accentPrimary, media.accentSecondary, demo)
+                renderConfig(cfg, media, demo)
                 updatingUi = false
             }
         }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        refreshPermissionBadges()
-        ChargingMonitorService.syncState(this)
     }
 
     override fun onDestroy() {
@@ -206,15 +192,15 @@ class MainActivity : AppCompatActivity() {
         container.addView(launchBtn)
 
         // Setup Section
-        container.addView(sectionHeader("QUICK SETUP"))
+        container.addView(sectionHeader("QUICK 2-STEP SETUP"))
 
-        // 1. Spotify Access Card
+        // 1. Spotify Device Broadcast Status Card
         val (spotifyCard, statusView) = createActionCard(
-            title = "1. Connect Spotify Now Playing",
-            subtitle = "Grants Notification Access so the clock reads your current Spotify song, album art & controls. No login needed.",
-            actionLabel = "Open Settings"
+            title = "1. Turn On Spotify Broadcast",
+            subtitle = "In Spotify: Profile → Settings and privacy → Apps and devices (or Playback) → turn ON \"Device Broadcast Status\". Then play a song and it appears automatically!",
+            actionLabel = "Open Spotify"
         ) {
-            openNotificationListenerSettings()
+            openSpotifyApp()
         }
         spotifyStatusBadge = statusView
         container.addView(spotifyCard)
@@ -222,80 +208,14 @@ class MainActivity : AppCompatActivity() {
         // 2. Android Charging Screen Saver Card
         val (dreamCard, dreamBadge) = createActionCard(
             title = "2. Set as Charging Screen Saver",
-            subtitle = "Pick \"StandBy Clock\" and set \"When to start\" to While charging. Native Android mode with zero battery drain.",
-            actionLabel = "Screen Saver"
+            subtitle = "Pick \"StandBy Clock\" and choose \"While charging\". On Samsung phones you can also create a Routine (If: Charging → Then: Open StandBy Clock) for instant launch!",
+            actionLabel = "Screen Saver Settings"
         ) {
             openDreamSettings()
         }
-        dreamBadge.text = "RECOMMENDED"
+        dreamBadge.text = "CHARGING MODE"
         dreamBadge.setTextColor(0xFF00DCFF.toInt())
         container.addView(dreamCard)
-
-        // 3. Instant Auto-Launch Card
-        val autoCard = createCardContainer()
-        val autoHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val autoTextCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        autoTextCol.addView(
-            TextView(this).apply {
-                text = "3. Instant Launch on Plug-in"
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-                typeface = rubikBold ?: Typeface.DEFAULT_BOLD
-            }
-        )
-        autoTextCol.addView(
-            TextView(this).apply {
-                text = "Opens StandBy Clock immediately the second your charger connects (optional)."
-                setTextColor(0xFF96A2B8.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = rubikSemiBold ?: Typeface.DEFAULT
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(3) }
-            }
-        )
-        autoLaunchSwitch = SwitchCompat(this).apply {
-            setOnCheckedChangeListener { _, isChecked ->
-                if (updatingUi) return@setOnCheckedChangeListener
-                if (isChecked) {
-                    requestNotificationPermissionIfNeeded()
-                    if (!Settings.canDrawOverlays(this@MainActivity)) {
-                        openOverlaySettings()
-                    }
-                }
-                StandByPreferences.update(this@MainActivity) { it.copy(autoLaunchOnCharge = isChecked) }
-                ChargingMonitorService.syncState(this@MainActivity)
-            }
-        }
-        autoHeader.addView(autoTextCol)
-        autoHeader.addView(autoLaunchSwitch)
-        autoCard.addView(autoHeader)
-
-        val overlayRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        }
-        overlayStatusBadge = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            typeface = rubikBold ?: Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val overlayBtn = createPillButton("Allow Overlay") { openOverlaySettings() }
-        overlayRow.addView(overlayStatusBadge)
-        overlayRow.addView(overlayBtn)
-        autoCard.addView(overlayRow)
-        container.addView(autoCard)
 
         // Customization Section
         container.addView(sectionHeader("CLOCK COLOR THEME"))
@@ -383,13 +303,6 @@ class MainActivity : AppCompatActivity() {
         ) { checked ->
             StandByPreferences.update(this) { it.copy(nightDimEnabled = checked) }
         }
-        spotifyOnlySwitch = addToggleRow(
-            optionsCard,
-            "Spotify Only",
-            "Ignore other music apps (off = Spotify first, fallback to any media)"
-        ) { checked ->
-            StandByPreferences.update(this) { it.copy(spotifyOnly = checked) }
-        }
         autoCloseSwitch = addToggleRow(
             optionsCard,
             "Auto-Close When Unplugged",
@@ -426,10 +339,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderConfig(
         cfg: StandByConfig,
-        hasMusic: Boolean,
-        trackTitle: String,
-        albumPrimary: Int?,
-        albumSecondary: Int?,
+        media: NowPlayingState,
         demoOn: Boolean
     ) {
         previewClock.configure(
@@ -438,20 +348,26 @@ class MainActivity : AppCompatActivity() {
             use24Hour = cfg.use24Hour,
             compact = false,
             dimmed = cfg.nightDimEnabled,
-            albumPrimary = albumPrimary,
-            albumSecondary = albumSecondary
+            albumPrimary = media.accentPrimary,
+            albumSecondary = media.accentSecondary
         )
-        previewSpotifyBadge.text = if (hasMusic && trackTitle.isNotBlank()) {
-            "♫ Playing: $trackTitle • Tap preview to launch"
+        previewSpotifyBadge.text = if (media.isActive && media.title.isNotBlank()) {
+            "♫ Playing: ${media.title} • Tap preview to launch"
         } else {
             "Tap preview to launch fullscreen bedside clock"
         }
 
-        autoLaunchSwitch.isChecked = cfg.autoLaunchOnCharge
+        if (media.isActive && !media.isDemo) {
+            spotifyStatusBadge.text = "✓ RECEIVING SPOTIFY"
+            spotifyStatusBadge.setTextColor(0xFF1ED760.toInt())
+        } else {
+            spotifyStatusBadge.text = "1 TOGGLE IN SPOTIFY"
+            spotifyStatusBadge.setTextColor(0xFF1ED760.toInt())
+        }
+
         demoSwitch.isChecked = demoOn
         use24hSwitch.isChecked = cfg.use24Hour
         nightDimSwitch.isChecked = cfg.nightDimEnabled
-        spotifyOnlySwitch.isChecked = cfg.spotifyOnly
         autoCloseSwitch.isChecked = cfg.autoCloseOnUnplug
         burnInSwitch.isChecked = cfg.burnInProtection
 
@@ -466,35 +382,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshPermissionBadges() {
-        val listenerEnabled = SpotifyMediaListenerService.isNotificationAccessEnabled(this)
-        if (listenerEnabled) {
-            spotifyStatusBadge.text = "✓ CONNECTED"
-            spotifyStatusBadge.setTextColor(0xFF1ED760.toInt())
-        } else {
-            spotifyStatusBadge.text = "REQUIRED FOR SPOTIFY"
-            spotifyStatusBadge.setTextColor(0xFFFFB800.toInt())
-        }
-
-        val overlayGranted = Settings.canDrawOverlays(this)
-        if (overlayGranted) {
-            overlayStatusBadge.text = "✓ Display over apps enabled"
-            overlayStatusBadge.setTextColor(0xFF1ED760.toInt())
-        } else {
-            overlayStatusBadge.text = "Needs \"Display over other apps\" for instant launch"
-            overlayStatusBadge.setTextColor(0xFF8F9BB3.toInt())
-        }
-    }
-
     private fun launchStandBy() {
         startActivity(StandByActivity.createLaunchIntent(this, byCharger = false))
     }
 
-    private fun openNotificationListenerSettings() {
-        try {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        } catch (_: Exception) {
-            startActivity(Intent(Settings.ACTION_SETTINGS))
+    private fun openSpotifyApp() {
+        val launchIntent = packageManager.getLaunchIntentForPackage("com.spotify.music")
+            ?: packageManager.getLaunchIntentForPackage("com.spotify.lite")
+        if (launchIntent != null) {
+            startActivity(launchIntent)
         }
     }
 
@@ -503,34 +399,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_DREAM_SETTINGS))
         } catch (_: Exception) {
             startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS))
-        }
-    }
-
-    private fun openOverlaySettings() {
-        try {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            startActivity(intent)
-        } catch (_: Exception) {
-            startActivity(Intent(Settings.ACTION_SETTINGS))
-        }
-    }
-
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    1001
-                )
-            }
         }
     }
 
