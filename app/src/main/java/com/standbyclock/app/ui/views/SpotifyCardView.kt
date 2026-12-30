@@ -506,9 +506,18 @@ class SpotifyCardView @JvmOverloads constructor(
         }
     }
 
-    fun bind(state: NowPlayingState, spotifyConnected: Boolean, dimmed: Boolean) {
+    private var hasSyncError: Boolean = false
+
+    fun bind(
+        state: NowPlayingState,
+        spotifyConnected: Boolean,
+        dimmed: Boolean,
+        syncMessage: String = "",
+        syncError: Boolean = false
+    ) {
         currentState = state
         isSpotifyLinked = spotifyConnected
+        hasSyncError = syncError
         alpha = if (dimmed) 0.52f else 1f
 
         if (!state.isActive) {
@@ -521,16 +530,19 @@ class SpotifyCardView @JvmOverloads constructor(
             progressBar.visibility = GONE
 
             if (spotifyConnected) {
-                titleText.text = "Syncing Spotify…"
-                subtitleText.text = "Play any song on Brave or any device"
+                titleText.text = if (syncError) "Spotify Sync Issue" else "Syncing Spotify…"
+                subtitleText.text = syncMessage.ifBlank { "Play any song on Brave or any device" }
+                subtitleText.maxLines = 2
             } else {
                 titleText.text = "Connect Spotify"
                 subtitleText.text = "Tap to sync Brave & all devices"
+                subtitleText.maxLines = 1
             }
             removeCallbacks(progressTicker)
             return
         }
 
+        subtitleText.maxLines = 1
         titleText.text = state.title.ifBlank { "Spotify" }
 
         val artistPart = state.artist.ifBlank { state.album.ifBlank { "Spotify" } }
@@ -589,7 +601,7 @@ class SpotifyCardView @JvmOverloads constructor(
     }
 
     private fun handleCardTap() {
-        if (!currentState.isActive && !isSpotifyLinked) {
+        if (!currentState.isActive) {
             onConnectSpotifyRequested?.invoke()
             return
         }

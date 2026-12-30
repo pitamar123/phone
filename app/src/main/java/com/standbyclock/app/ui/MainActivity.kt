@@ -130,12 +130,13 @@ class MainActivity : AppCompatActivity() {
             combine(
                 StandByPreferences.config,
                 SpotifyAuthManager.status,
-                MediaRepository.demoEnabled
-            ) { cfg, auth, demo -> Triple(cfg, auth, demo) }.collect { (cfg, auth, demo) ->
+                MediaRepository.demoEnabled,
+                SpotifyWebApiClient.syncStatus
+            ) { cfg, auth, demo, sync ->
                 updatingUi = true
-                renderSettingsOverlay(cfg, auth.isConnected, auth.lastError, demo)
+                renderSettingsOverlay(cfg, auth.isConnected, auth.lastError, demo, sync.message, sync.isError)
                 updatingUi = false
-            }
+            }.collect { }
         }
 
         handlePossibleOAuthIntent(intent)
@@ -523,16 +524,20 @@ class MainActivity : AppCompatActivity() {
         cfg: StandByConfig,
         spotifyConnected: Boolean,
         authError: String?,
-        demoOn: Boolean
+        demoOn: Boolean,
+        syncMessage: String = "",
+        syncError: Boolean = false
     ) {
         spotifyAuthStatusText.text = when {
             !authError.isNullOrBlank() -> "Error: $authError"
-            spotifyConnected -> "✓ Connected — syncing live song & last played track across Brave and all devices"
+            spotifyConnected && syncError && syncMessage.isNotBlank() -> syncMessage
+            spotifyConnected && syncMessage.isNotBlank() -> "✓ Connected • $syncMessage"
+            spotifyConnected -> "✓ Connected — syncing live song & last played track…"
             else -> "Not connected yet — link once to show your current or last played Spotify song from Brave or any device."
         }
         spotifyAuthStatusText.setTextColor(
             when {
-                !authError.isNullOrBlank() -> 0xFFFF6B6B.toInt()
+                !authError.isNullOrBlank() || (spotifyConnected && syncError) -> 0xFFFF6B6B.toInt()
                 spotifyConnected -> 0xFF1ED760.toInt()
                 else -> 0xFFB5C0D4.toInt()
             }

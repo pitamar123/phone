@@ -193,7 +193,7 @@ object SpotifyAuthManager {
      * automatically refreshing via the saved refresh token when needed.
      */
     @Synchronized
-    fun getValidAccessTokenBlocking(context: Context): String? {
+    fun getValidAccessTokenBlocking(context: Context, forceRefresh: Boolean = false): String? {
         val p = prefs(context)
         val clientId = p.getString(KEY_CLIENT_ID, "").orEmpty()
         val access = p.getString(KEY_ACCESS_TOKEN, "").orEmpty()
@@ -203,7 +203,7 @@ object SpotifyAuthManager {
         if (clientId.isBlank()) return null
 
         val now = System.currentTimeMillis()
-        if (access.isNotBlank() && now < expiresAt - 90_000L) {
+        if (!forceRefresh && access.isNotBlank() && now < expiresAt - 90_000L) {
             return access
         }
         if (refresh.isBlank()) {

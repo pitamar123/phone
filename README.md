@@ -12,9 +12,9 @@ An always-horizontal Android bedside charging clock matching the giant overlappi
   - Shows your **currently playing song** from Brave browser, PC, phone, or any Spotify Connect device — and automatically falls back to the **last Spotify song played** whenever nothing is currently playing!
 - **Zero Sensitive Permissions**: Only requests standard `INTERNET` so Google Play Protect allows clean installation.
 
-## Download & Install APK (v1.2.0)
+## Download & Install APK (v1.2.1)
 1. Download directly in your phone browser (Brave / Chrome / Samsung Internet):
-   👉 **[StandByClock-v1.2.0.apk](https://github.com/pitamar123/phone/raw/main/releases/StandByClock-v1.2.0.apk)**
+   👉 **[StandByClock-v1.2.1.apk](https://github.com/pitamar123/phone/raw/main/releases/StandByClock-v1.2.1.apk)**
 2. Tap the downloaded file to install.
 3. Open **StandBy Clock** → tap the Spotify card (or tap the clock → **Spotify / Settings**):
    - Tap **Open Dashboard** → Create an app → paste Redirect URI `standbyclock://callback` (use the **Copy Redirect URI** button) → check **Web API** → Save.

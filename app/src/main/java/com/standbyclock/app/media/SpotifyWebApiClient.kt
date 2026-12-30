@@ -8,6 +8,9 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.palette.graphics.Palette
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -17,7 +20,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Pure JSON parser for Spotify Web API `/v1/me/player` and `/v1/me/player/recently-played`.
+ * Pure JSON parser for Spotify Web API `/v1/me/player`, `/v1/me/player/currently-playing`,
+ * and `/v1/me/player/recently-played`.
  */
 object SpotifyApiParser {
     data class ParsedTrack(
@@ -65,6 +69,19 @@ object SpotifyApiParser {
         )
     }
 
+    fun extractErrorMessage(body: String): String {
+        if (body.isBlank()) return ""
+        return try {
+            val obj = JSONObject(body)
+            val errObj = obj.optJSONObject("error")
+            errObj?.optString("message")
+                ?: obj.optString("error_description")
+                ?: body.take(80)
+        } catch (_: Exception) {
+            body.trim().take(80)
+        }
+    }
+
     private fun parseItemObject(
         item: JSONObject,
         positionMs: Long,
@@ -78,7 +95,6 @@ object SpotifyApiParser {
         val trackId = item.optString("id").orEmpty()
         val durationMs = item.optLong("duration_ms", 0L)
 
-        // Track vs Episode support
         val artistsArr = item.optJSONArray("artists")
         val artist = if (artistsArr != null && artistsArr.length() > 0) {
             (0 until artistsArr.length())
@@ -95,7 +111,6 @@ object SpotifyApiParser {
 
         val imagesArr = albumObj?.optJSONArray("images") ?: item.optJSONArray("images")
         val artworkUrl = if (imagesArr != null && imagesArr.length() > 0) {
-            // Spotify returns largest image first (640x640)
             imagesArr.optJSONObject(0)?.optString("url").orEmpty()
         } else {
             ""
@@ -116,12 +131,17 @@ object SpotifyApiParser {
     }
 }
 
+data class SpotifySyncStatus(
+    val message: String = "",
+    val isError: Boolean = false
+)
+
 /**
  * Polls Spotify Web API across ALL devices (Brave browser, PC, phone, smart speakers):
- * - Fetches live playing/paused track via `/v1/me/player`
- * - Automatically falls back to `/v1/me/player/recently-played?limit=1` so the card ALWAYS
- *   shows either the current song or the last Spotify song played!
- * - Also powers cross-device play/pause/skip controls.
+ * 1. `/v1/me/player`
+ * 2. `/v1/me/player/currently-playing`
+ * 3. `/v1/me/player/recently-played?limit=1` (always shows the last song played!)
+ * Never dies on exceptions, retries once on 401 token expiry, and surfaces clear status/error messages.
  */
 object SpotifyWebApiClient {
 
@@ -133,6 +153,9 @@ object SpotifyWebApiClient {
     private val activeObservers = AtomicInteger(0)
     private var pollTask: ScheduledFuture<*>? = null
     private var appContext: Context? = null
+
+    private val _syncStatus = MutableStateFlow(SpotifySyncStatus())
+    val syncStatus: StateFlow<SpotifySyncStatus> = _syncStatus.asStateFlow()
 
     private data class CachedArt(val bitmap: Bitmap, val primary: Int, val secondary: Int)
     private val artCache = object : LruCache<String, CachedArt>(20) {}
@@ -163,7 +186,7 @@ object SpotifyWebApiClient {
 
     fun triggerImmediateRefresh() {
         val ctx = appContext ?: return
-        scheduler.execute { pollOnce(ctx) }
+        scheduler.execute { pollOnceSafe(ctx) }
     }
 
     private fun appCtx(): Context = appContext!!
@@ -172,36 +195,99 @@ object SpotifyWebApiClient {
         pollTask?.cancel(false)
         val ctx = appContext ?: return
         pollTask = scheduler.scheduleWithFixedDelay(
-            { pollOnce(ctx) },
+            { pollOnceSafe(ctx) },
             0L,
             POLL_INTERVAL_SEC,
             TimeUnit.SECONDS
         )
     }
 
+    private fun pollOnceSafe(context: Context) {
+        try {
+            pollOnce(context)
+        } catch (t: Throwable) {
+            publishStatus("Sync error: ${t.message ?: t.javaClass.simpleName}", isError = true)
+        }
+    }
+
     private fun pollOnce(context: Context) {
-        if (!SpotifyAuthManager.isConnected(context)) return
+        if (!SpotifyAuthManager.isConnected(context)) {
+            publishStatus("", isError = false)
+            return
+        }
         MediaRepository.setControlBridge(webApiControlBridge)
 
-        val token = SpotifyAuthManager.getValidAccessTokenBlocking(context) ?: return
-        val nowElapsed = SystemClock.elapsedRealtime()
-
-        // 1. Check live playback across all devices (Brave, PC, phone, etc.)
-        val playerResp = apiGet("https://api.spotify.com/v1/me/player?additional_types=track,episode", token)
-        var parsed: SpotifyApiParser.ParsedTrack? = null
-        if (playerResp != null && playerResp.first == 200 && playerResp.second.isNotBlank()) {
-            parsed = SpotifyApiParser.parsePlayerResponse(playerResp.second)
+        var token = SpotifyAuthManager.getValidAccessTokenBlocking(context)
+        if (token.isNullOrBlank()) {
+            publishStatus("Session expired — tap to Reconnect Spotify", isError = true)
+            return
         }
 
-        // 2. If nothing is currently playing/active on any device, fetch the LAST played Spotify song!
-        if (parsed == null) {
-            val recentResp = apiGet("https://api.spotify.com/v1/me/player/recently-played?limit=1", token)
-            if (recentResp != null && recentResp.first == 200 && recentResp.second.isNotBlank()) {
-                parsed = SpotifyApiParser.parseRecentlyPlayedResponse(recentResp.second)
+        val nowElapsed = SystemClock.elapsedRealtime()
+
+        // 1. Check /v1/me/player (includes device name & live playback)
+        var playerResp = apiGet("https://api.spotify.com/v1/me/player?additional_types=track,episode", token)
+        if (playerResp?.first == 401) {
+            val refreshed = SpotifyAuthManager.getValidAccessTokenBlocking(context, forceRefresh = true)
+            if (!refreshed.isNullOrBlank()) {
+                token = refreshed
+                playerResp = apiGet("https://api.spotify.com/v1/me/player?additional_types=track,episode", token)
             }
         }
 
-        if (parsed == null) return
+        var parsed: SpotifyApiParser.ParsedTrack? = null
+        var lastErrorStatus: Pair<Int, String>? = null
+
+        if (playerResp != null) {
+            if (playerResp.first == 200 && playerResp.second.isNotBlank()) {
+                parsed = SpotifyApiParser.parsePlayerResponse(playerResp.second)
+            } else if (playerResp.first >= 400) {
+                lastErrorStatus = playerResp.first to SpotifyApiParser.extractErrorMessage(playerResp.second)
+            }
+        }
+
+        // 2. Try dedicated /v1/me/player/currently-playing endpoint
+        if (parsed == null) {
+            val currentResp = apiGet(
+                "https://api.spotify.com/v1/me/player/currently-playing?additional_types=track,episode",
+                token
+            )
+            if (currentResp != null) {
+                if (currentResp.first == 200 && currentResp.second.isNotBlank()) {
+                    parsed = SpotifyApiParser.parsePlayerResponse(currentResp.second)
+                } else if (currentResp.first >= 400) {
+                    lastErrorStatus = currentResp.first to SpotifyApiParser.extractErrorMessage(currentResp.second)
+                }
+            }
+        }
+
+        // 3. Fallback to /v1/me/player/recently-played?limit=1 for the LAST played song
+        if (parsed == null) {
+            val recentResp = apiGet("https://api.spotify.com/v1/me/player/recently-played?limit=1", token)
+            if (recentResp != null) {
+                if (recentResp.first == 200 && recentResp.second.isNotBlank()) {
+                    parsed = SpotifyApiParser.parseRecentlyPlayedResponse(recentResp.second)
+                } else if (recentResp.first >= 400) {
+                    lastErrorStatus = recentResp.first to SpotifyApiParser.extractErrorMessage(recentResp.second)
+                }
+            }
+        }
+
+        if (parsed == null) {
+            val msg = when {
+                playerResp == null -> "No internet connection — retrying…"
+                lastErrorStatus?.first == 403 -> {
+                    val detail = lastErrorStatus.second.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    "Spotify 403$detail — Add your email in Dashboard → User Management & ensure Spotify Premium"
+                }
+                lastErrorStatus?.first == 401 -> "Spotify 401 — Tap to Reconnect Spotify"
+                lastErrorStatus?.first == 429 -> "Spotify rate limit (429) — retrying shortly…"
+                lastErrorStatus != null -> "Spotify HTTP ${lastErrorStatus.first}: ${lastErrorStatus.second}"
+                else -> "No recent Spotify song yet — play a song in Brave"
+            }
+            publishStatus(msg, isError = lastErrorStatus != null)
+            return
+        }
 
         val artResult = if (parsed.artworkUrl.isNotBlank()) {
             loadOrCacheArtwork(parsed.artworkUrl)
@@ -233,9 +319,17 @@ object SpotifyWebApiClient {
         )
 
         persistTrack(context, parsed)
+        publishStatus(
+            if (parsed.isPlaying) "Live: ${parsed.title}" else "Last played: ${parsed.title}",
+            isError = false
+        )
         mainHandler.post {
             MediaRepository.updateLiveState(state)
         }
+    }
+
+    private fun publishStatus(message: String, isError: Boolean) {
+        _syncStatus.value = SpotifySyncStatus(message = message, isError = isError)
     }
 
     private val webApiControlBridge = object : MediaControlBridge {
@@ -251,7 +345,7 @@ object SpotifyWebApiClient {
                 }
                 apiCommand("PUT", endpoint, token)
                 Thread.sleep(350L)
-                pollOnce(ctx)
+                pollOnceSafe(ctx)
             }
         }
 
@@ -261,7 +355,7 @@ object SpotifyWebApiClient {
                 val token = SpotifyAuthManager.getValidAccessTokenBlocking(ctx) ?: return@execute
                 apiCommand("POST", "https://api.spotify.com/v1/me/player/next", token)
                 Thread.sleep(450L)
-                pollOnce(ctx)
+                pollOnceSafe(ctx)
             }
         }
 
@@ -271,7 +365,7 @@ object SpotifyWebApiClient {
                 val token = SpotifyAuthManager.getValidAccessTokenBlocking(ctx) ?: return@execute
                 apiCommand("POST", "https://api.spotify.com/v1/me/player/previous", token)
                 Thread.sleep(450L)
-                pollOnce(ctx)
+                pollOnceSafe(ctx)
             }
         }
     }
@@ -320,8 +414,9 @@ object SpotifyWebApiClient {
                 setRequestProperty("Accept", "application/json")
             }
             val code = conn.responseCode
-            val body = if (code in 200..299 && code != 204) {
-                conn.inputStream.bufferedReader().use { it.readText() }
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = if (code != 204 && stream != null) {
+                stream.bufferedReader().use { it.readText() }
             } else {
                 ""
             }

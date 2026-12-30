@@ -117,6 +117,8 @@ class StandByRootView @JvmOverloads constructor(
     private var currentConfig: StandByConfig = StandByPreferences.config.value
     private var currentMedia: NowPlayingState = MediaRepository.nowPlaying.value
     private var currentAuth: SpotifyAuthStatus = SpotifyAuthManager.status.value
+    private var currentSyncMessage: String = ""
+    private var currentSyncError: Boolean = false
     private var burnInStep = 0
 
     private val rubikBold: Typeface? by lazy { ResourcesCompat.getFont(context, R.font.ui_rubik_bold) }
@@ -435,11 +437,15 @@ class StandByRootView @JvmOverloads constructor(
                 combine(
                     StandByPreferences.config,
                     MediaRepository.nowPlaying,
-                    SpotifyAuthManager.status
-                ) { cfg, media, auth -> Triple(cfg, media, auth) }.collect { (cfg, media, auth) ->
+                    SpotifyAuthManager.status,
+                    SpotifyWebApiClient.syncStatus
+                ) { cfg, media, auth, sync ->
                     currentConfig = cfg
                     currentMedia = media
                     currentAuth = auth
+                    currentSyncMessage = sync.message
+                    currentSyncError = sync.isError
+                }.collect {
                     renderState()
                 }
             }
@@ -513,7 +519,7 @@ class StandByRootView @JvmOverloads constructor(
                     topMargin = dp(4)
                     bottomMargin = dp(4)
                 }
-                spotifyCard.bind(media, linked, cfg.nightDimEnabled)
+                spotifyCard.bind(media, linked, cfg.nightDimEnabled, currentSyncMessage, currentSyncError)
                 cornerClockView.visibility = GONE
                 compactPill.visibility = GONE
             }
@@ -527,7 +533,7 @@ class StandByRootView @JvmOverloads constructor(
                     LayoutParams.MATCH_PARENT,
                     LayoutParams.MATCH_PARENT
                 )
-                spotifyCard.bind(media, linked, cfg.nightDimEnabled)
+                spotifyCard.bind(media, linked, cfg.nightDimEnabled, currentSyncMessage, currentSyncError)
                 cornerClockView.visibility = VISIBLE
                 compactPill.visibility = GONE
             }
