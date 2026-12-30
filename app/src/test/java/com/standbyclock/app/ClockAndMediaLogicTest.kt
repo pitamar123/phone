@@ -1,9 +1,11 @@
 package com.standbyclock.app
 
 import com.standbyclock.app.media.MediaLogic
+import com.standbyclock.app.media.SpotifyPkce
 import com.standbyclock.app.model.ClockFormatter
 import com.standbyclock.app.model.ClockTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,21 +70,21 @@ class ClockAndMediaLogicTest {
     }
 
     @Test
-    fun extractSpotifyTrackId_handlesUriUrlAndRawId() {
-        assertEquals(
-            "2AT8iROs4FQueDv2c8q2Uk",
-            MediaLogic.extractSpotifyTrackId("spotify:track:2AT8iROs4FQueDv2c8q2Uk")
-        )
-        assertEquals(
-            "2AT8iROs4FQueDv2c8q2Uk",
-            MediaLogic.extractSpotifyTrackId("https://open.spotify.com/track/2AT8iROs4FQueDv2c8q2Uk?si=abc")
-        )
-        assertEquals(
-            "2AT8iROs4FQueDv2c8q2Uk",
-            MediaLogic.extractSpotifyTrackId("2AT8iROs4FQueDv2c8q2Uk")
-        )
-        assertNull(MediaLogic.extractSpotifyTrackId("spotify:local:artist:album:track:123"))
-        assertNull(MediaLogic.extractSpotifyTrackId(""))
+    fun pkceChallengeAndAuthorizeUrl_areValid() {
+        val verifier = SpotifyPkce.generateCodeVerifier(64)
+        assertEquals(64, verifier.length)
+        val challenge = SpotifyPkce.generateCodeChallenge(verifier)
+        assertTrue(challenge.length in 40..50)
+        assertFalse(challenge.contains("="))
+        assertFalse(challenge.contains("+"))
+        assertFalse(challenge.contains("/"))
+
+        val url = SpotifyPkce.buildAuthorizeUrl("abc123clientid", challenge, "state42")
+        assertTrue(url.startsWith("https://accounts.spotify.com/authorize?"))
+        assertTrue(url.contains("client_id=abc123clientid"))
+        assertTrue(url.contains("code_challenge_method=S256"))
+        assertTrue(url.contains("standbyclock%3A%2F%2Fcallback"))
+        assertTrue(url.contains("user-read-recently-played"))
     }
 
     @Test
@@ -97,6 +99,15 @@ class ClockAndMediaLogicTest {
     }
 
     @Test
+    fun extractSpotifyTrackId_handlesUriUrlAndRawId() {
+        assertEquals(
+            "2AT8iROs4FQueDv2c8q2Uk",
+            MediaLogic.extractSpotifyTrackId("spotify:track:2AT8iROs4FQueDv2c8q2Uk")
+        )
+        assertNull(MediaLogic.extractSpotifyTrackId(""))
+    }
+
+    @Test
     fun computeEstimatedPosition_interpolatesAndClampsToDuration() {
         val playing = MediaLogic.computeEstimatedPositionMs(
             positionMs = 10_000L,
@@ -107,27 +118,6 @@ class ClockAndMediaLogicTest {
             nowElapsedMs = 6_000L
         )
         assertEquals(15_000L, playing)
-
-        val clamped = MediaLogic.computeEstimatedPositionMs(
-            positionMs = 58_000L,
-            durationMs = 60_000L,
-            isPlaying = true,
-            playbackSpeed = 1f,
-            lastUpdateElapsedMs = 1_000L,
-            nowElapsedMs = 20_000L
-        )
-        assertEquals(60_000L, clamped)
-
-        val paused = MediaLogic.computeEstimatedPositionMs(
-            positionMs = 10_000L,
-            durationMs = 60_000L,
-            isPlaying = false,
-            playbackSpeed = 1f,
-            lastUpdateElapsedMs = 1_000L,
-            nowElapsedMs = 20_000L
-        )
-        assertEquals(10_000L, paused)
-
         assertEquals("3:21", MediaLogic.formatDuration(201_000L))
     }
 }

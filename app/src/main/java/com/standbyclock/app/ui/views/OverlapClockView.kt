@@ -23,7 +23,8 @@ import kotlin.math.sin
 
 /**
  * Custom OLED clock view rendering giant, ultra-rounded, playfully overlapping translucent digits
- * with luminous colon circles blended via PorterDuff.Mode.SCREEN — inspired by iOS StandBy.
+ * with big luminous colon circles overlapping the digit edges via PorterDuff.Mode.SCREEN,
+ * matching the bedside clock reference screenshot.
  */
 class OverlapClockView @JvmOverloads constructor(
     context: Context,
@@ -61,21 +62,18 @@ class OverlapClockView @JvmOverloads constructor(
         xfermode = screenXfermode
     }
 
-    private val boundsRect = Rect()
     private var pulseEnabled = true
 
     private val frameTicker = object : Runnable {
         override fun run() {
             if (isAttachedToWindow && visibility == VISIBLE) {
                 invalidate()
-                // Smooth 30fps colon breathing pulse while keeping CPU ultra-low
                 postDelayed(this, 33L)
             }
         }
     }
 
     init {
-        // Software layer not required; saveLayer inside onDraw handles PorterDuff.Mode.SCREEN
         setWillNotDraw(false)
     }
 
@@ -154,16 +152,17 @@ class OverlapClockView @JvmOverloads constructor(
         digitPaint.typeface = resolveTypeface()
         digitPaint.xfermode = screenXfermode
 
-        // Compute optimal giant font size by measuring at a reference size (200f)
         val refSize = 200f
         digitPaint.textSize = refSize
 
+        // Tight sculptural overlap matching Picture 1 (e.g. "3:25")
         val overlapRatio = when (fontStyle) {
-            ClockFontStyle.BUBBLE -> 0.135f
-            ClockFontStyle.PLAYFUL -> 0.125f
-            ClockFontStyle.ROUNDED -> 0.105f
+            ClockFontStyle.BUBBLE -> 0.165f
+            ClockFontStyle.PLAYFUL -> 0.15f
+            ClockFontStyle.ROUNDED -> 0.125f
         }
-        val colonGapRatio = 0.055f // Tight playful colon gap where dots overlap adjacent digits
+        // Very tight colon gap so the two luminous dots overlap the edges of hour & minute digits
+        val colonGapRatio = 0.012f
 
         val refGlyphRects = Array(allDigits.size) { Rect() }
         var refTotalW = 0f
@@ -185,8 +184,8 @@ class OverlapClockView @JvmOverloads constructor(
             }
         }
 
-        val widthFill = if (compactMode) 0.92f else 0.92f
-        val heightFill = if (compactMode) 0.86f else 0.84f
+        val widthFill = if (compactMode) 0.94f else 0.94f
+        val heightFill = if (compactMode) 0.88f else 0.89f
         val scaleByW = (availW * widthFill) / refTotalW.coerceAtLeast(1f)
         val scaleByH = (availH * heightFill) / refMaxH.coerceAtLeast(1f)
         val finalScale = min(scaleByW, scaleByH)
@@ -194,7 +193,6 @@ class OverlapClockView @JvmOverloads constructor(
 
         digitPaint.textSize = finalTextSize
 
-        // Re-measure actual glyph bounds at finalTextSize for crisp centering
         val glyphRects = Array(allDigits.size) { Rect() }
         val glyphWidths = FloatArray(allDigits.size)
         var totalW = 0f
@@ -221,37 +219,31 @@ class OverlapClockView @JvmOverloads constructor(
 
         val palette = ClockFormatter.resolvePalette(theme, albumPrimaryColor, albumSecondaryColor)
 
-        // Subtle organic vertical stagger & tilt matching Screenshot 1 (e.g., 3:25)
         val yStaggerFractions = if (allDigits.size == 3) {
-            floatArrayOf(0.015f, -0.018f, 0.018f)
+            floatArrayOf(0.018f, -0.020f, 0.016f)
         } else {
-            floatArrayOf(-0.016f, 0.018f, -0.016f, 0.018f)
+            floatArrayOf(-0.018f, 0.020f, -0.018f, 0.018f)
         }
         val tiltDegrees = if (allDigits.size == 3) {
-            floatArrayOf(-1.6f, 1.4f, -1.2f)
+            floatArrayOf(-1.8f, 1.5f, -1.2f)
         } else {
-            floatArrayOf(-1.4f, 1.2f, -1.2f, 1.4f)
+            floatArrayOf(-1.5f, 1.2f, -1.2f, 1.5f)
         }
 
-        // Save an offscreen layer so PorterDuff.Mode.SCREEN blends overlapping digits optically
         val layerId = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
 
         var cursorX = startX
         var colonCenterX = startX + totalW / 2f
 
-        // Color assignment matching Screenshot 1:
-        // For 3 digits (e.g. 3:25): cyan, cobalt blue, cyan
-        // For 4 digits (e.g. 12:45): cyan, cobalt blue, cyan, cobalt blue (or vibrant alternating)
         for (i in allDigits.indices) {
             val digitChar = allDigits[i].toString()
             val rect = glyphRects[i]
             val gw = glyphWidths[i]
             val color = palette.digitColors[i % palette.digitColors.size]
 
-            val alphaInt = (242 * dimAlpha).toInt().coerceIn(40, 255)
+            val alphaInt = (244 * dimAlpha).toInt().coerceIn(40, 255)
             digitPaint.color = (color and 0x00FFFFFF) or (alphaInt shl 24)
 
-            // Center each glyph vertically around centerY plus playful stagger
             val glyphMidY = (rect.top + rect.bottom) / 2f
             val staggerY = maxH * yStaggerFractions[i % yStaggerFractions.size]
             val drawX = cursorX - rect.left
@@ -274,16 +266,16 @@ class OverlapClockView @JvmOverloads constructor(
             }
         }
 
-        // Draw luminous overlapping circular colon dots (just like Screenshot 1!)
-        val dotRadius = (maxH * 0.118f).coerceAtLeast(6f)
-        val dotOffsetY = maxH * 0.225f
+        // Big luminous circular colon dots overlapping adjacent digit curves (Picture 1)
+        val dotRadius = (maxH * 0.132f).coerceAtLeast(6f)
+        val dotOffsetY = maxH * 0.228f
         val pulse = if (pulseEnabled) {
             val t = (SystemClock.uptimeMillis() % 2000L) / 2000.0
-            (0.76f + 0.24f * (0.5f + 0.5f * sin(t * 2.0 * PI).toFloat()))
+            (0.78f + 0.22f * (0.5f + 0.5f * sin(t * 2.0 * PI).toFloat()))
         } else {
             1f
         }
-        val colonAlpha = (240 * pulse * dimAlpha).toInt().coerceIn(40, 255)
+        val colonAlpha = (246 * pulse * dimAlpha).toInt().coerceIn(45, 255)
         colonPaint.color = (palette.colonColor and 0x00FFFFFF) or (colonAlpha shl 24)
 
         canvas.drawCircle(colonCenterX, centerY - dotOffsetY, dotRadius, colonPaint)

@@ -15,6 +15,7 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -24,6 +25,9 @@ import com.standbyclock.app.R
 import com.standbyclock.app.data.StandByPreferences
 import com.standbyclock.app.media.MediaRepository
 import com.standbyclock.app.media.NowPlayingState
+import com.standbyclock.app.media.SpotifyAuthManager
+import com.standbyclock.app.media.SpotifyAuthStatus
+import com.standbyclock.app.media.SpotifyWebApiClient
 import com.standbyclock.app.model.ClockFontStyle
 import com.standbyclock.app.model.ClockFormatter
 import com.standbyclock.app.model.ClockTheme
@@ -39,9 +43,66 @@ import java.util.Calendar
 import kotlin.math.abs
 
 /**
- * Shared full-screen OLED StandBy display mounted by both StandByActivity and StandByDreamService.
- * Combines the giant overlapping clock (Screenshot 1), adaptive Spotify MiniPlayer (Screenshot 2),
- * next alarm indicator, charging battery badge, OLED burn-in shift, and swipe/tap controls.
+ * Container that guarantees its child always lays out in horizontal landscape dimensions.
+ * If the host window is portrait (e.g. Android DreamService when Auto-Rotate is off),
+ * it swaps width/height and rotates the child 90 degrees cleanly so touch + rendering stay landscape.
+ */
+class ForcedLandscapeFrame @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : ViewGroup(context, attrs) {
+
+    private var rotatingPortrait = false
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        rotatingPortrait = h > w && w > 0 && h > 0
+
+        val childWSpec = if (rotatingPortrait) {
+            MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)
+        } else {
+            MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY)
+        }
+        val childHSpec = if (rotatingPortrait) {
+            MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY)
+        } else {
+            MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)
+        }
+
+        for (i in 0 until childCount) {
+            getChildAt(i).measure(childWSpec, childHSpec)
+        }
+        setMeasuredDimension(w, h)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val w = r - l
+        val h = b - t
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (rotatingPortrait) {
+                val cw = h
+                val ch = w
+                val left = (w - cw) / 2
+                val top = (h - ch) / 2
+                child.layout(left, top, left + cw, top + ch)
+                child.pivotX = cw / 2f
+                child.pivotY = ch / 2f
+                child.rotation = 90f
+            } else {
+                child.rotation = 0f
+                child.layout(0, 0, w, h)
+            }
+        }
+    }
+}
+
+/**
+ * Shared always-horizontal OLED StandBy display mounted by MainActivity, StandByActivity,
+ * and StandByDreamService.
+ * Combines the giant overlapping clock (Picture 1) and the always-visible Spotify MiniPlayer
+ * (Picture 2) showing either the current song on Brave/any device or the last Spotify song played.
  */
 class StandByRootView @JvmOverloads constructor(
     context: Context,
@@ -49,24 +110,28 @@ class StandByRootView @JvmOverloads constructor(
 ) : FrameLayout(context, attrs) {
 
     var onDismissRequested: (() -> Unit)? = null
+    var onSettingsRequested: (() -> Unit)? = null
+    var showExitButtonInHud: Boolean = false
 
     private var scope: CoroutineScope? = null
     private var currentConfig: StandByConfig = StandByPreferences.config.value
     private var currentMedia: NowPlayingState = MediaRepository.nowPlaying.value
+    private var currentAuth: SpotifyAuthStatus = SpotifyAuthManager.status.value
     private var burnInStep = 0
 
     private val rubikBold: Typeface? by lazy { ResourcesCompat.getFont(context, R.font.ui_rubik_bold) }
     private val rubikSemiBold: Typeface? by lazy { ResourcesCompat.getFont(context, R.font.ui_rubik_semibold) }
 
-    // Main content stage (shifts slightly every minute for OLED burn-in protection)
+    private val landscapeHost: ForcedLandscapeFrame
+    private val innerRoot: FrameLayout
     private val contentStage: FrameLayout
     private val mainRow: LinearLayout
+    private val clockColumn: FrameLayout
     private val clockView: OverlapClockView
     private val cornerClockView: OverlapClockView
     private val spotifyCard: SpotifyCardView
     private val compactPill: CompactSpotifyPillView
 
-    // Corner indicators matching Screenshot 1
     private val batteryContainer: LinearLayout
     private val batteryBoltIcon: ImageView
     private val batteryText: TextView
@@ -75,13 +140,13 @@ class StandByRootView @JvmOverloads constructor(
     private val alarmIcon: ImageView
     private val alarmText: TextView
 
-    // Transient feedback toast + quick HUD bar shown on tap
     private val feedbackPill: TextView
     private val hudBar: LinearLayout
     private val themeBtn: TextView
     private val fontBtn: TextView
     private val layoutBtn: TextView
     private val dimBtn: TextView
+    private val settingsBtn: TextView
     private val closeBtn: TextView
 
     private val hideHudRunnable = Runnable {
@@ -101,7 +166,7 @@ class StandByRootView @JvmOverloads constructor(
             if (isAttachedToWindow) {
                 if (currentConfig.burnInProtection) {
                     burnInStep++
-                    val (dx, dy) = ClockFormatter.computeBurnInShift(burnInStep, dp(8).toFloat())
+                    val (dx, dy) = ClockFormatter.computeBurnInShift(burnInStep, dp(7).toFloat())
                     contentStage.animate().translationX(dx).translationY(dy).setDuration(900L).start()
                 } else {
                     contentStage.translationX = 0f
@@ -139,12 +204,10 @@ class StandByRootView @JvmOverloads constructor(
                 val threshold = dp(48)
                 return when {
                     abs(dy) > abs(dx) && abs(dy) > threshold -> {
-                        // Swipe up/down cycles color themes
                         cycleTheme()
                         true
                     }
                     abs(dx) > abs(dy) && abs(dx) > threshold -> {
-                        // Swipe left/right cycles layout mode
                         cycleLayoutMode()
                         true
                     }
@@ -156,39 +219,121 @@ class StandByRootView @JvmOverloads constructor(
 
     init {
         setBackgroundColor(Color.BLACK)
-        isClickable = true
-        isFocusable = true
+
+        landscapeHost = ForcedLandscapeFrame(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        addView(landscapeHost)
+
+        innerRoot = FrameLayout(context).apply {
+            setBackgroundColor(Color.BLACK)
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        landscapeHost.addView(innerRoot)
 
         contentStage = FrameLayout(context).apply {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         }
-        addView(contentStage)
+        innerRoot.addView(contentStage)
 
         mainRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(22), dp(18), dp(22), dp(26))
+            setPadding(dp(20), dp(14), dp(20), dp(20))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         }
         contentStage.addView(mainRow)
 
-        clockView = OverlapClockView(context)
-        spotifyCard = SpotifyCardView(context)
+        clockColumn = FrameLayout(context).apply {
+            isClickable = true
+            isFocusable = true
+            setOnTouchListener { _, event ->
+                gestureDetector.onTouchEvent(event)
+                true
+            }
+        }
 
-        mainRow.addView(clockView)
+        clockView = OverlapClockView(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        clockColumn.addView(clockView)
+
+        // Red alarm icon + time tucked in bottom-right of the clock (exact Picture 1 placement!)
+        alarmContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = GONE
+            layoutParams = LayoutParams(
+                LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                marginEnd = dp(16)
+                bottomMargin = dp(6)
+            }
+        }
+        alarmIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_alarm)
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
+                marginEnd = dp(5)
+            }
+        }
+        alarmText = TextView(context).apply {
+            setTextColor(0xE8FFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = rubikBold ?: Typeface.DEFAULT_BOLD
+        }
+        alarmContainer.addView(alarmIcon)
+        alarmContainer.addView(alarmText)
+        clockColumn.addView(alarmContainer)
+
+        // Subtle charging % indicator tucked in bottom-left of the clock
+        batteryContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LayoutParams(
+                LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.START
+            ).apply {
+                marginStart = dp(14)
+                bottomMargin = dp(6)
+            }
+        }
+        batteryBoltIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_bolt)
+            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply {
+                marginEnd = dp(4)
+            }
+        }
+        batteryText = TextView(context).apply {
+            setTextColor(0x99FFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = rubikSemiBold ?: Typeface.DEFAULT_BOLD
+        }
+        batteryContainer.addView(batteryBoltIcon)
+        batteryContainer.addView(batteryText)
+        clockColumn.addView(batteryContainer)
+
+        spotifyCard = SpotifyCardView(context).apply {
+            onConnectSpotifyRequested = { onSettingsRequested?.invoke() }
+        }
+
+        mainRow.addView(clockColumn)
         mainRow.addView(spotifyCard)
 
-        // Compact corner clock used during SPOTIFY_FOCUS mode
+        // Compact corner clock for SPOTIFY_FOCUS mode
         cornerClockView = OverlapClockView(context).apply {
             visibility = GONE
-            layoutParams = LayoutParams(dp(128), dp(54), Gravity.TOP or Gravity.START).apply {
-                topMargin = dp(14)
-                marginStart = dp(20)
+            layoutParams = LayoutParams(dp(128), dp(52), Gravity.TOP or Gravity.START).apply {
+                topMargin = dp(12)
+                marginStart = dp(18)
             }
+            setOnClickListener { toggleHud() }
         }
         contentStage.addView(cornerClockView)
 
-        // Compact floating pill used during CLOCK_ONLY mode when Spotify is playing
+        // Floating pill for CLOCK_ONLY mode
         compactPill = CompactSpotifyPillView(context).apply {
             visibility = GONE
             layoutParams = LayoutParams(
@@ -205,64 +350,6 @@ class StandByRootView @JvmOverloads constructor(
         }
         contentStage.addView(compactPill)
 
-        // Bottom-left charging battery indicator
-        batteryContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(
-                LayoutParams.WRAP_CONTENT,
-                LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.START
-            ).apply {
-                marginStart = dp(24)
-                bottomMargin = dp(14)
-            }
-        }
-        batteryBoltIcon = ImageView(context).apply {
-            setImageResource(R.drawable.ic_bolt)
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
-                marginEnd = dp(4)
-            }
-        }
-        batteryText = TextView(context).apply {
-            setTextColor(0xBBFFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = rubikSemiBold ?: Typeface.DEFAULT_BOLD
-        }
-        batteryContainer.addView(batteryBoltIcon)
-        batteryContainer.addView(batteryText)
-        contentStage.addView(batteryContainer)
-
-        // Bottom-right next alarm indicator (matching Screenshot 1: red icon + 8:00 AM!)
-        alarmContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = GONE
-            layoutParams = LayoutParams(
-                LayoutParams.WRAP_CONTENT,
-                LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.END
-            ).apply {
-                marginEnd = dp(24)
-                bottomMargin = dp(14)
-            }
-        }
-        alarmIcon = ImageView(context).apply {
-            setImageResource(R.drawable.ic_alarm)
-            layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply {
-                marginEnd = dp(5)
-            }
-        }
-        alarmText = TextView(context).apply {
-            setTextColor(0xE8FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = rubikBold ?: Typeface.DEFAULT_BOLD
-        }
-        alarmContainer.addView(alarmIcon)
-        alarmContainer.addView(alarmText)
-        contentStage.addView(alarmContainer)
-
-        // Transient swipe feedback pill
         feedbackPill = TextView(context).apply {
             visibility = GONE
             alpha = 0f
@@ -281,12 +368,11 @@ class StandByRootView @JvmOverloads constructor(
                 LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply {
-                topMargin = dp(18)
+                topMargin = dp(16)
             }
         }
-        addView(feedbackPill)
+        innerRoot.addView(feedbackPill)
 
-        // Auto-fading quick HUD bar shown on single tap
         hudBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -296,7 +382,7 @@ class StandByRootView @JvmOverloads constructor(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(28).toFloat()
-                setColor(0xE6111622.toInt())
+                setColor(0xEB111622.toInt())
                 setStroke(dp(1), 0x38FFFFFF)
             }
             layoutParams = LayoutParams(
@@ -304,7 +390,7 @@ class StandByRootView @JvmOverloads constructor(
                 LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply {
-                topMargin = dp(16)
+                topMargin = dp(14)
             }
         }
 
@@ -312,26 +398,29 @@ class StandByRootView @JvmOverloads constructor(
         fontBtn = createHudChip("Font") { cycleFont(); resetHudTimer() }
         layoutBtn = createHudChip("Layout") { cycleLayoutMode(); resetHudTimer() }
         dimBtn = createHudChip("Dim") { toggleNightDim(); resetHudTimer() }
-        closeBtn = createHudChip("Exit", accent = true) { onDismissRequested?.invoke() }
+        settingsBtn = createHudChip("Spotify / Settings", greenAccent = true) {
+            removeCallbacks(hideHudRunnable)
+            hideHudRunnable.run()
+            onSettingsRequested?.invoke()
+        }
+        closeBtn = createHudChip("Exit", redAccent = true) { onDismissRequested?.invoke() }
 
         hudBar.addView(themeBtn)
         hudBar.addView(fontBtn)
         hudBar.addView(layoutBtn)
         hudBar.addView(dimBtn)
+        hudBar.addView(settingsBtn)
         hudBar.addView(closeBtn)
-        addView(hudBar)
+        innerRoot.addView(hudBar)
 
         renderState()
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        gestureDetector.onTouchEvent(event)
-        return true
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         StandByPreferences.init(context)
+        SpotifyAuthManager.init(context)
+        SpotifyWebApiClient.startPolling(context)
 
         val batteryIntent = context.registerReceiver(
             batteryReceiver,
@@ -343,11 +432,14 @@ class StandByRootView @JvmOverloads constructor(
         scope?.cancel()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { s ->
             s.launch {
-                combine(StandByPreferences.config, MediaRepository.nowPlaying) { cfg, media ->
-                    cfg to media
-                }.collect { (cfg, media) ->
+                combine(
+                    StandByPreferences.config,
+                    MediaRepository.nowPlaying,
+                    SpotifyAuthManager.status
+                ) { cfg, media, auth -> Triple(cfg, media, auth) }.collect { (cfg, media, auth) ->
                     currentConfig = cfg
                     currentMedia = media
+                    currentAuth = auth
                     renderState()
                 }
             }
@@ -358,6 +450,7 @@ class StandByRootView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        SpotifyWebApiClient.stopPolling()
         removeCallbacks(burnInRunnable)
         removeCallbacks(hideHudRunnable)
         removeCallbacks(hideFeedbackRunnable)
@@ -373,13 +466,16 @@ class StandByRootView @JvmOverloads constructor(
     private fun renderState() {
         val cfg = currentConfig
         val media = currentMedia
-        val hasMusic = media.isActive
+        val linked = currentAuth.isConnected
+
+        closeBtn.visibility = if (showExitButtonInHud) VISIBLE else GONE
+        settingsBtn.visibility = if (onSettingsRequested != null) VISIBLE else GONE
 
         clockView.configure(
             theme = cfg.theme,
             fontStyle = cfg.fontStyle,
             use24Hour = cfg.use24Hour,
-            compact = hasMusic && cfg.layoutMode == DisplayLayoutMode.AUTO_SPLIT,
+            compact = cfg.layoutMode == DisplayLayoutMode.AUTO_SPLIT,
             dimmed = cfg.nightDimEnabled,
             albumPrimary = media.accentPrimary,
             albumSecondary = media.accentSecondary
@@ -395,37 +491,15 @@ class StandByRootView @JvmOverloads constructor(
             albumSecondary = media.accentSecondary
         )
 
-        val effectiveMode = when {
-            !hasMusic -> DisplayLayoutMode.CLOCK_ONLY
-            else -> cfg.layoutMode
-        }
-
-        when (effectiveMode) {
-            DisplayLayoutMode.CLOCK_ONLY -> {
-                mainRow.setPadding(dp(18), dp(14), dp(18), dp(28))
-                clockView.visibility = VISIBLE
-                clockView.layoutParams = LinearLayout.LayoutParams(
-                    LayoutParams.MATCH_PARENT,
-                    LayoutParams.MATCH_PARENT
-                )
-                spotifyCard.visibility = GONE
-                cornerClockView.visibility = GONE
-
-                if (hasMusic) {
-                    compactPill.visibility = VISIBLE
-                    compactPill.bind(media)
-                } else {
-                    compactPill.visibility = GONE
-                }
-            }
-
+        when (cfg.layoutMode) {
             DisplayLayoutMode.AUTO_SPLIT -> {
-                mainRow.setPadding(dp(20), dp(16), dp(22), dp(34))
-                clockView.visibility = VISIBLE
-                clockView.layoutParams = LinearLayout.LayoutParams(
+                // ALWAYS show giant overlapping clock (Picture 1) + Spotify MiniPlayer card (Picture 2)!
+                mainRow.setPadding(dp(18), dp(14), dp(20), dp(14))
+                clockColumn.visibility = VISIBLE
+                clockColumn.layoutParams = LinearLayout.LayoutParams(
                     0,
                     LayoutParams.MATCH_PARENT,
-                    1.28f
+                    1.38f
                 ).apply {
                     marginEnd = dp(16)
                 }
@@ -434,40 +508,61 @@ class StandByRootView @JvmOverloads constructor(
                 spotifyCard.layoutParams = LinearLayout.LayoutParams(
                     0,
                     LayoutParams.MATCH_PARENT,
-                    0.92f
+                    0.82f
                 ).apply {
                     topMargin = dp(4)
-                    bottomMargin = dp(6)
+                    bottomMargin = dp(4)
                 }
-                spotifyCard.bind(media, cfg.nightDimEnabled)
+                spotifyCard.bind(media, linked, cfg.nightDimEnabled)
                 cornerClockView.visibility = GONE
                 compactPill.visibility = GONE
             }
 
             DisplayLayoutMode.SPOTIFY_FOCUS -> {
-                mainRow.setPadding(dp(24), dp(64), dp(24), dp(38))
-                clockView.visibility = GONE
+                mainRow.setPadding(dp(24), dp(62), dp(24), dp(24))
+                clockColumn.visibility = GONE
                 spotifyCard.visibility = VISIBLE
                 spotifyCard.applyStyleMode(SpotifyCardView.StyleMode.SPOTIFY_FOCUS)
                 spotifyCard.layoutParams = LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT,
                     LayoutParams.MATCH_PARENT
                 )
-                spotifyCard.bind(media, cfg.nightDimEnabled)
+                spotifyCard.bind(media, linked, cfg.nightDimEnabled)
                 cornerClockView.visibility = VISIBLE
                 compactPill.visibility = GONE
             }
+
+            DisplayLayoutMode.CLOCK_ONLY -> {
+                mainRow.setPadding(dp(14), dp(10), dp(14), dp(18))
+                clockColumn.visibility = VISIBLE
+                clockColumn.layoutParams = LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT,
+                    LayoutParams.MATCH_PARENT
+                )
+                spotifyCard.visibility = GONE
+                cornerClockView.visibility = GONE
+
+                if (media.isActive) {
+                    compactPill.visibility = VISIBLE
+                    compactPill.bind(media)
+                } else {
+                    compactPill.visibility = GONE
+                }
+            }
         }
 
-        // Update HUD button labels
         themeBtn.text = cfg.theme.label
         fontBtn.text = cfg.fontStyle.label
-        layoutBtn.text = cfg.layoutMode.label
+        layoutBtn.text = when (cfg.layoutMode) {
+            DisplayLayoutMode.AUTO_SPLIT -> "Split"
+            DisplayLayoutMode.SPOTIFY_FOCUS -> "Spotify"
+            DisplayLayoutMode.CLOCK_ONLY -> "Clock"
+        }
         dimBtn.text = if (cfg.nightDimEnabled) "Bright" else "Dim"
 
         batteryContainer.visibility = if (cfg.showBatteryBadge) VISIBLE else GONE
-        batteryContainer.alpha = if (cfg.nightDimEnabled) 0.45f else 0.85f
-        alarmContainer.alpha = if (cfg.nightDimEnabled) 0.5f else 0.92f
+        batteryContainer.alpha = if (cfg.nightDimEnabled) 0.45f else 0.80f
+        alarmContainer.alpha = if (cfg.nightDimEnabled) 0.50f else 0.94f
         refreshAlarmIndicator()
     }
 
@@ -515,7 +610,7 @@ class StandByRootView @JvmOverloads constructor(
 
     private fun resetHudTimer() {
         removeCallbacks(hideHudRunnable)
-        postDelayed(hideHudRunnable, 4200L)
+        postDelayed(hideHudRunnable, 4500L)
     }
 
     private fun cycleTheme() {
@@ -550,17 +645,34 @@ class StandByRootView @JvmOverloads constructor(
         postDelayed(hideFeedbackRunnable, 1600L)
     }
 
-    private fun createHudChip(label: String, accent: Boolean = false, onClick: () -> Unit): TextView {
+    private fun createHudChip(
+        label: String,
+        greenAccent: Boolean = false,
+        redAccent: Boolean = false,
+        onClick: () -> Unit
+    ): TextView {
         return TextView(context).apply {
             text = label
-            setTextColor(if (accent) 0xFFFF6B6B.toInt() else Color.WHITE)
+            setTextColor(
+                when {
+                    greenAccent -> 0xFF1ED760.toInt()
+                    redAccent -> 0xFFFF6B6B.toInt()
+                    else -> Color.WHITE
+                }
+            )
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = rubikSemiBold ?: Typeface.DEFAULT_BOLD
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(if (accent) 0x26FF453A else 0x1AFFFFFF)
+                setColor(
+                    when {
+                        greenAccent -> 0x221ED760
+                        redAccent -> 0x26FF453A
+                        else -> 0x1AFFFFFF
+                    }
+                )
             }
             layoutParams = LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT,

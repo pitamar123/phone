@@ -1,13 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Only used to fetch official Spotify album artwork via open.spotify.com/oembed -->
+    <!-- Used only for Spotify Web API (current/last played song across Brave & all devices) -->
     <uses-permission android:name="android.permission.INTERNET" />
-
-    <queries>
-        <package android:name="com.spotify.music" />
-        <package android:name="com.spotify.lite" />
-    </queries>
 
     <application
         android:name=".StandByApplication"
@@ -16,21 +11,34 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.StandByClock">
+        android:theme="@style/Theme.StandByClock.Fullscreen">
 
-        <!-- Setup & Customization Screen -->
+        <!-- Always-horizontal fullscreen OLED Clock + Spotify + PKCE OAuth callback -->
         <activity
             android:name=".ui.MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="true"
-            android:launchMode="singleTop"
-            android:theme="@style/Theme.StandByClock">
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:showOnLockScreen="true"
+            android:showWhenLocked="true"
+            android:theme="@style/Theme.StandByClock.Fullscreen"
+            android:turnScreenOn="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="callback"
+                    android:scheme="standbyclock" />
+            </intent-filter>
         </activity>
 
-        <!-- Fullscreen Landscape OLED Bedside Clock Activity -->
+        <!-- Secondary fullscreen bedside activity -->
         <activity
             android:name=".ui.StandByActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
@@ -58,7 +66,7 @@
                 android:resource="@xml/standby_dream" />
         </service>
 
-        <!-- Zero-permission receiver for Spotify's official Device Broadcast Status -->
+        <!-- Optional local broadcast fallback -->
         <receiver
             android:name=".media.SpotifyBroadcastReceiver"
             android:exported="true">

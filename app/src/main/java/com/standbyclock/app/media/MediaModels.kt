@@ -5,13 +5,17 @@ import android.graphics.Bitmap
 data class NowPlayingState(
     val isActive: Boolean = false,
     val isPlaying: Boolean = false,
-    val isSpotify: Boolean = false,
+    val isLastPlayed: Boolean = false,
+    val isSpotify: Boolean = true,
     val isDemo: Boolean = false,
+    val isConnectedToSpotifyApi: Boolean = false,
+    val deviceName: String = "",
     val trackId: String = "",
     val packageName: String = "",
     val title: String = "",
     val artist: String = "",
     val album: String = "",
+    val artworkUrl: String = "",
     val albumArt: Bitmap? = null,
     val accentPrimary: Int? = null,
     val accentSecondary: Int? = null,
@@ -55,11 +59,6 @@ object MediaLogic {
         return "https://open.spotify.com/oembed?url=https%3A%2F%2Fopen.spotify.com%2Ftrack%2F$trackId"
     }
 
-    /**
-     * Spotify broadcasts `length` in milliseconds in newer versions and seconds in older docs.
-     * Values in 1..3600 (1 second to 60 minutes) are converted to milliseconds; larger values
-     * are treated as milliseconds directly.
-     */
     fun normalizeDurationMs(rawLength: Long): Long {
         if (rawLength <= 0L) return 0L
         return if (rawLength in 1L..3_600L) rawLength * 1000L else rawLength

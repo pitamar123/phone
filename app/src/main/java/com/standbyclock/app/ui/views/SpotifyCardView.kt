@@ -4,11 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
@@ -25,26 +23,24 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import com.standbyclock.app.R
-import com.standbyclock.app.media.MediaLogic
 import com.standbyclock.app.media.MediaRepository
 import com.standbyclock.app.media.NowPlayingState
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Custom fallback artwork view featuring a sleek dark soundwave inspired by the Arctic Monkeys AM
- * aesthetic from the user's reference screenshot when album art is unavailable or in Demo mode.
+ * Fallback soundwave artwork inspired by the Arctic Monkeys AM cover from the user's screenshot.
  */
 class WaveformArtView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
-    private var accentColor: Int = Color.WHITE
     private var animateWave: Boolean = true
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF0A1112.toInt()
+        color = 0xFF070C0D.toInt()
         style = Paint.Style.FILL
     }
     private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -65,9 +61,8 @@ class WaveformArtView @JvmOverloads constructor(
         }
     }
 
-    fun setAnimated(playing: Boolean, accent: Int? = null) {
+    fun setAnimated(playing: Boolean) {
         animateWave = playing
-        accentColor = accent ?: Color.WHITE
         removeCallbacks(ticker)
         if (playing && isAttachedToWindow) post(ticker)
         invalidate()
@@ -92,21 +87,20 @@ class WaveformArtView @JvmOverloads constructor(
         rect.set(0f, 0f, w, h)
         canvas.drawRect(rect, bgPaint)
 
-        wavePaint.strokeWidth = (w * 0.017f).coerceAtLeast(3f)
-        wavePaint.color = 0xF0FFFFFF.toInt()
+        wavePaint.strokeWidth = (w * 0.019f).coerceAtLeast(3f)
+        wavePaint.color = 0xF5FFFFFF.toInt()
         wavePath.reset()
 
         val phase = if (animateWave) (SystemClock.uptimeMillis() / 360.0) else 0.0
         val midY = h * 0.5f
-        val maxAmp = h * 0.22f
+        val maxAmp = h * 0.24f
         val steps = 160
 
         for (i in 0..steps) {
             val t = i.toFloat() / steps.toFloat()
             val x = t * w
-            // Dual-lobe AM-style modulated envelope
             val lobe = abs(sin(t * PI)).toFloat()
-            val centerDip = 0.28f + 0.72f * abs(sin((t - 0.5f) * PI * 2.0)).toFloat()
+            val centerDip = 0.24f + 0.76f * abs(sin((t - 0.5f) * PI * 2.0)).toFloat()
             val envelope = lobe * centerDip
             val carrier = sin(t * 22.0 * PI + phase).toFloat()
             val y = midY + carrier * maxAmp * envelope
@@ -188,7 +182,7 @@ class MiniEqualizerView @JvmOverloads constructor(
 }
 
 /**
- * Sleek thin live progress bar for the currently playing Spotify track.
+ * Slim Spotify progress bar tucked at the bottom edge of the MiniPlayer card.
  */
 class TrackProgressBar @JvmOverloads constructor(
     context: Context,
@@ -198,7 +192,7 @@ class TrackProgressBar @JvmOverloads constructor(
     private var fraction: Float = 0f
     private var fillColor: Int = 0xFF1ED760.toInt()
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x33FFFFFF
+        color = 0x24FFFFFF
         style = Paint.Style.FILL
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -231,9 +225,10 @@ class TrackProgressBar @JvmOverloads constructor(
 }
 
 /**
- * Spotify Now Playing card inspired by Spotify's MiniPlayer (Screenshot 2):
- * Rounded square album artwork with dynamic ambient backdrop glow, crisp bold title & artist,
- * live equalizer badge, progress bar, and tactile playback buttons.
+ * Clean Spotify Web MiniPlayer card matching Screenshot 2 (`open.spotify.com`):
+ * - Prominent rounded-square album art on dark `#121212` surface
+ * - Bold white song title + soft silver artist + Spotify green checkmark/live badge underneath
+ * - Tapping the card reveals sleek auto-hiding playback controls (or opens Spotify Connect if unlinked)
  */
 class SpotifyCardView @JvmOverloads constructor(
     context: Context,
@@ -242,70 +237,94 @@ class SpotifyCardView @JvmOverloads constructor(
 
     enum class StyleMode { SPLIT_PANEL, SPOTIFY_FOCUS }
 
+    var onConnectSpotifyRequested: (() -> Unit)? = null
+
     private var styleMode: StyleMode = StyleMode.SPLIT_PANEL
     private var currentState: NowPlayingState = NowPlayingState()
+    private var isSpotifyLinked: Boolean = false
 
     private val rubikBold: Typeface? by lazy { ResourcesCompat.getFont(context, R.font.ui_rubik_bold) }
     private val rubikSemiBold: Typeface? by lazy { ResourcesCompat.getFont(context, R.font.ui_rubik_semibold) }
 
-    private val glowOverlay: View
-    private val rootContainer: LinearLayout
+    private val ambientWash: View
+    private val contentLayout: LinearLayout
+    private val artWrapper: FrameLayout
     private val artFrame: FrameLayout
     private val artImage: ImageView
     private val waveformFallback: WaveformArtView
-    private val infoContainer: LinearLayout
-    private val badgeRow: LinearLayout
-    private val spotifyIcon: ImageView
-    private val equalizerView: MiniEqualizerView
-    private val sourceLabel: TextView
-    private val titleText: TextView
-    private val artistText: TextView
-    private val progressBar: TrackProgressBar
-    private val timeRow: LinearLayout
-    private val elapsedText: TextView
-    private val durationText: TextView
-    private val controlsRow: LinearLayout
+    private val controlsOverlay: LinearLayout
     private val prevButton: ImageButton
     private val playPauseButton: ImageButton
     private val nextButton: ImageButton
 
+    private val footerContainer: LinearLayout
+    private val footerRow: LinearLayout
+    private val statusIconSlot: FrameLayout
+    private val checkIcon: ImageView
+    private val equalizerView: MiniEqualizerView
+    private val textCol: LinearLayout
+    private val titleText: TextView
+    private val subtitleText: TextView
+    private val progressBar: TrackProgressBar
+
+    private val hideControlsRunnable = Runnable {
+        controlsOverlay.animate().alpha(0f).setDuration(220L).withEndAction {
+            controlsOverlay.visibility = GONE
+        }.start()
+    }
+
     private val progressTicker = object : Runnable {
         override fun run() {
-            if (isAttachedToWindow && visibility == VISIBLE && currentState.isActive) {
-                updateProgressViews()
+            if (isAttachedToWindow && visibility == VISIBLE && currentState.isActive && currentState.isPlaying) {
+                updateProgressView()
                 postDelayed(this, 250L)
             }
         }
     }
 
     init {
-        background = createCardBackground(0xFF12161E.toInt(), 0x26FFFFFF)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(22).toFloat()
+            setColor(0xFF121212.toInt())
+            setStroke(dp(1), 0x1AFFFFFF)
+        }
         clipChildren = true
         clipToPadding = true
 
-        glowOverlay = View(context).apply {
+        ambientWash = View(context).apply {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-            alpha = 0.28f
+            alpha = 0.20f
         }
-        addView(glowOverlay)
+        addView(ambientWash)
 
-        rootContainer = LinearLayout(context).apply {
+        contentLayout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(18), dp(16), dp(18), dp(14))
+            setPadding(dp(14), dp(14), dp(14), dp(12))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         }
-        addView(rootContainer)
+        addView(contentLayout)
 
-        // Square rounded album art container
+        artWrapper = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
         artFrame = FrameLayout(context).apply {
+            layoutParams = LayoutParams(dp(160), dp(160), Gravity.CENTER)
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: android.graphics.Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, dp(18).toFloat())
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
                 }
             }
+            setOnClickListener { handleCardTap() }
         }
+
         waveformFallback = WaveformArtView(context).apply {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         }
@@ -317,40 +336,81 @@ class SpotifyCardView @JvmOverloads constructor(
         artFrame.addView(waveformFallback)
         artFrame.addView(artImage)
 
-        infoContainer = LinearLayout(context).apply {
+        // Sleek glass controls revealed ONLY on tap (auto-hides so card matches Picture 2 cleanly!)
+        controlsOverlay = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = GONE
+            alpha = 0f
+            setBackgroundColor(0x99000000.toInt())
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        prevButton = createControlButton(R.drawable.ic_skip_prev, dp(42), filled = false) {
+            MediaRepository.skipPrevious()
+            resetControlsHideTimer()
+        }
+        playPauseButton = createControlButton(R.drawable.ic_play, dp(52), filled = true) {
+            MediaRepository.togglePlayPause()
+            resetControlsHideTimer()
+        }
+        nextButton = createControlButton(R.drawable.ic_skip_next, dp(42), filled = false) {
+            MediaRepository.skipNext()
+            resetControlsHideTimer()
+        }
+        controlsOverlay.addView(prevButton)
+        controlsOverlay.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(12), 1) })
+        controlsOverlay.addView(playPauseButton)
+        controlsOverlay.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(12), 1) })
+        controlsOverlay.addView(nextButton)
+        artFrame.addView(controlsOverlay)
+
+        artWrapper.addView(artFrame)
+
+        // Footer matching Screenshot 2: Green Spotify circle icon + Bold song title & soft gray artist
+        footerContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+            setOnClickListener { handleCardTap() }
         }
 
-        badgeRow = LinearLayout(context).apply {
+        footerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        spotifyIcon = ImageView(context).apply {
-            setImageResource(R.drawable.ic_spotify_badge)
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
-                marginEnd = dp(6)
+
+        statusIconSlot = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                marginEnd = dp(10)
             }
         }
-        sourceLabel = TextView(context).apply {
-            text = "SPOTIFY"
-            setTextColor(0xFF1ED760.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = rubikBold ?: Typeface.DEFAULT_BOLD
-            letterSpacing = 0.1f
+        checkIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_spotify_check)
+            layoutParams = LayoutParams(dp(24), dp(24), Gravity.CENTER)
         }
         equalizerView = MiniEqualizerView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(12)).apply {
-                marginStart = dp(8)
-            }
+            layoutParams = LayoutParams(dp(18), dp(14), Gravity.CENTER)
+            visibility = GONE
         }
-        badgeRow.addView(spotifyIcon)
-        badgeRow.addView(sourceLabel)
-        badgeRow.addView(equalizerView)
+        statusIconSlot.addView(checkIcon)
+        statusIconSlot.addView(equalizerView)
+
+        textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
 
         titleText = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
             typeface = rubikBold ?: Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MARQUEE
@@ -360,170 +420,138 @@ class SpotifyCardView @JvmOverloads constructor(
             textDirection = View.TEXT_DIRECTION_ANY_RTL
         }
 
-        artistText = TextView(context).apply {
-            setTextColor(0xFFB3BAC6.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        subtitleText = TextView(context).apply {
+            setTextColor(0xFFA7A7A7.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = rubikSemiBold ?: Typeface.DEFAULT
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             textDirection = View.TEXT_DIRECTION_ANY_RTL
         }
 
+        textCol.addView(titleText)
+        textCol.addView(subtitleText)
+
+        footerRow.addView(statusIconSlot)
+        footerRow.addView(textCol)
+        footerContainer.addView(footerRow)
+
         progressBar = TrackProgressBar(context).apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(4)).apply {
-                topMargin = dp(10)
-            }
-        }
-
-        timeRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
-            }
-        }
-        elapsedText = TextView(context).apply {
-            setTextColor(0x88FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = rubikSemiBold ?: Typeface.DEFAULT
-            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        }
-        durationText = TextView(context).apply {
-            setTextColor(0x88FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = rubikSemiBold ?: Typeface.DEFAULT
-            gravity = Gravity.END
-        }
-        timeRow.addView(elapsedText)
-        timeRow.addView(durationText)
-
-        controlsRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(3)
+            ).apply {
                 topMargin = dp(8)
             }
+            visibility = GONE
         }
-
-        prevButton = createControlButton(R.drawable.ic_skip_prev, dp(40), filled = false) {
-            MediaRepository.skipPrevious()
-        }
-        playPauseButton = createControlButton(R.drawable.ic_play, dp(46), filled = true) {
-            MediaRepository.togglePlayPause()
-        }
-        nextButton = createControlButton(R.drawable.ic_skip_next, dp(40), filled = false) {
-            MediaRepository.skipNext()
-        }
-
-        controlsRow.addView(prevButton)
-        controlsRow.addView(
-            View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(14), 1) }
-        )
-        controlsRow.addView(playPauseButton)
-        controlsRow.addView(
-            View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(14), 1) }
-        )
-        controlsRow.addView(nextButton)
-
-        infoContainer.addView(badgeRow)
-        infoContainer.addView(
-            titleText,
-            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
-            }
-        )
-        infoContainer.addView(
-            artistText,
-            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-            }
-        )
-        infoContainer.addView(progressBar)
-        infoContainer.addView(timeRow)
-        infoContainer.addView(controlsRow)
+        footerContainer.addView(progressBar)
 
         applyStyleMode(StyleMode.SPLIT_PANEL)
     }
 
     fun applyStyleMode(mode: StyleMode) {
         styleMode = mode
-        rootContainer.removeAllViews()
+        contentLayout.removeAllViews()
         if (mode == StyleMode.SPOTIFY_FOCUS) {
-            rootContainer.orientation = LinearLayout.HORIZONTAL
-            rootContainer.gravity = Gravity.CENTER_VERTICAL
-            rootContainer.setPadding(dp(26), dp(22), dp(26), dp(22))
+            contentLayout.orientation = LinearLayout.HORIZONTAL
+            contentLayout.gravity = Gravity.CENTER_VERTICAL
+            contentLayout.setPadding(dp(24), dp(20), dp(26), dp(20))
 
-            val artParams = LinearLayout.LayoutParams(dp(220), dp(220)).apply {
-                marginEnd = dp(28)
+            artWrapper.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = dp(24)
             }
-            rootContainer.addView(artFrame, artParams)
-
-            val infoParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-            rootContainer.addView(infoContainer, infoParams)
-
+            footerContainer.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f)
             titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
-            artistText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            controlsRow.gravity = Gravity.START
+            subtitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
         } else {
-            rootContainer.orientation = LinearLayout.VERTICAL
-            rootContainer.gravity = Gravity.CENTER_HORIZONTAL
-            rootContainer.setPadding(dp(16), dp(14), dp(16), dp(12))
+            contentLayout.orientation = LinearLayout.VERTICAL
+            contentLayout.gravity = Gravity.CENTER_HORIZONTAL
+            contentLayout.setPadding(dp(14), dp(14), dp(14), dp(12))
 
-            val artParams = LinearLayout.LayoutParams(dp(142), dp(142)).apply {
-                bottomMargin = dp(10)
+            artWrapper.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            footerContainer.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
             }
-            rootContainer.addView(artFrame, artParams)
-
-            val infoParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            rootContainer.addView(infoContainer, infoParams)
-
-            titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            artistText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            controlsRow.gravity = Gravity.CENTER
+            titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f)
+            subtitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         }
+        contentLayout.addView(artWrapper)
+        contentLayout.addView(footerContainer)
+        post { resizeArtSquare() }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        // Dynamically size square artwork to fit comfortably on any phone height
-        if (styleMode == StyleMode.SPOTIFY_FOCUS) {
-            val artSide = (h - dp(56)).coerceIn(dp(140), dp(250))
-            val lp = artFrame.layoutParams as? LinearLayout.LayoutParams
-            if (lp != null && lp.width != artSide) {
-                lp.width = artSide
-                lp.height = artSide
-                artFrame.layoutParams = lp
-            }
-        } else {
-            val artSide = ((h * 0.44f).toInt()).coerceIn(dp(84), dp(170))
-            val lp = artFrame.layoutParams as? LinearLayout.LayoutParams
-            if (lp != null && lp.width != artSide) {
-                lp.width = artSide
-                lp.height = artSide
-                artFrame.layoutParams = lp
-            }
+        post { resizeArtSquare() }
+    }
+
+    private fun resizeArtSquare() {
+        val aw = artWrapper.width
+        val ah = artWrapper.height
+        if (aw <= 0 || ah <= 0) return
+        val side = min(aw, ah).coerceAtLeast(dp(72))
+        val lp = artFrame.layoutParams as? LayoutParams
+        if (lp != null && (lp.width != side || lp.height != side)) {
+            lp.width = side
+            lp.height = side
+            artFrame.layoutParams = lp
         }
     }
 
-    fun bind(state: NowPlayingState, dimmed: Boolean) {
+    fun bind(state: NowPlayingState, spotifyConnected: Boolean, dimmed: Boolean) {
         currentState = state
-        alpha = if (dimmed) 0.55f else 1f
+        isSpotifyLinked = spotifyConnected
+        alpha = if (dimmed) 0.52f else 1f
 
         if (!state.isActive) {
-            equalizerView.setPlaying(false)
+            artImage.visibility = GONE
+            waveformFallback.visibility = VISIBLE
             waveformFallback.setAnimated(false)
+            checkIcon.visibility = VISIBLE
+            equalizerView.visibility = GONE
+            equalizerView.setPlaying(false)
+            progressBar.visibility = GONE
+
+            if (spotifyConnected) {
+                titleText.text = "Syncing Spotify…"
+                subtitleText.text = "Play any song on Brave or any device"
+            } else {
+                titleText.text = "Connect Spotify"
+                subtitleText.text = "Tap to sync Brave & all devices"
+            }
             removeCallbacks(progressTicker)
             return
         }
 
-        titleText.text = state.title.ifBlank { "Now Playing" }
-        artistText.text = state.artist.ifBlank { state.album.ifBlank { "Spotify" } }
-        sourceLabel.text = when {
-            state.isDemo -> "SPOTIFY • PREVIEW"
-            state.isSpotify -> "SPOTIFY"
-            else -> "NOW PLAYING"
+        titleText.text = state.title.ifBlank { "Spotify" }
+
+        val artistPart = state.artist.ifBlank { state.album.ifBlank { "Spotify" } }
+        val statusSuffix = when {
+            state.isDemo -> " • Preview"
+            state.isPlaying && state.deviceName.isNotBlank() -> " • ${state.deviceName}"
+            state.isLastPlayed -> " • Last played"
+            else -> ""
         }
-        spotifyIcon.visibility = if (state.isSpotify) VISIBLE else GONE
-        equalizerView.setPlaying(state.isPlaying)
+        subtitleText.text = artistPart + statusSuffix
+
+        if (state.isPlaying) {
+            checkIcon.visibility = GONE
+            equalizerView.visibility = VISIBLE
+            equalizerView.setPlaying(true)
+        } else {
+            equalizerView.setPlaying(false)
+            equalizerView.visibility = GONE
+            checkIcon.visibility = VISIBLE
+        }
+
         playPauseButton.setImageResource(if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
 
         val art: Bitmap? = state.albumArt
@@ -535,45 +563,64 @@ class SpotifyCardView @JvmOverloads constructor(
         } else {
             artImage.visibility = GONE
             waveformFallback.visibility = VISIBLE
-            waveformFallback.setAnimated(state.isPlaying, state.accentPrimary)
+            waveformFallback.setAnimated(state.isPlaying)
         }
 
-        val glowColor = state.accentPrimary ?: if (state.isSpotify) 0xFF1ED760.toInt() else 0xFF00D8FF.toInt()
-        glowOverlay.background = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
+        val glowColor = state.accentPrimary ?: 0xFF1ED760.toInt()
+        ambientWash.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(
-                (glowColor and 0x00FFFFFF) or 0x66000000,
+                (glowColor and 0x00FFFFFF) or 0x55000000,
                 0x00000000
             )
         ).apply {
-            cornerRadius = dp(24).toFloat()
+            cornerRadius = dp(22).toFloat()
         }
 
-        updateProgressViews()
-        removeCallbacks(progressTicker)
-        if (isAttachedToWindow) post(progressTicker)
+        if (state.isPlaying && state.durationMs > 0L) {
+            progressBar.visibility = VISIBLE
+            updateProgressView()
+            removeCallbacks(progressTicker)
+            if (isAttachedToWindow) post(progressTicker)
+        } else {
+            progressBar.visibility = GONE
+            removeCallbacks(progressTicker)
+        }
     }
 
-    private fun updateProgressViews() {
-        val now = SystemClock.elapsedRealtime()
-        val accent = if (currentState.isSpotify) 0xFF1ED760.toInt() else (currentState.accentPrimary ?: 0xFF00D8FF.toInt())
-        progressBar.setProgress(currentState.progressFraction(now), accent)
-        if (currentState.durationMs > 0L) {
-            timeRow.visibility = VISIBLE
-            elapsedText.text = MediaLogic.formatDuration(currentState.estimatedPositionMs(now))
-            durationText.text = MediaLogic.formatDuration(currentState.durationMs)
-        } else {
-            timeRow.visibility = GONE
+    private fun handleCardTap() {
+        if (!currentState.isActive && !isSpotifyLinked) {
+            onConnectSpotifyRequested?.invoke()
+            return
         }
+        if (controlsOverlay.visibility == VISIBLE && controlsOverlay.alpha > 0.5f) {
+            removeCallbacks(hideControlsRunnable)
+            hideControlsRunnable.run()
+        } else {
+            controlsOverlay.visibility = VISIBLE
+            controlsOverlay.animate().alpha(1f).setDuration(160L).start()
+            resetControlsHideTimer()
+        }
+    }
+
+    private fun resetControlsHideTimer() {
+        removeCallbacks(hideControlsRunnable)
+        postDelayed(hideControlsRunnable, 3500L)
+    }
+
+    private fun updateProgressView() {
+        val now = SystemClock.elapsedRealtime()
+        progressBar.setProgress(currentState.progressFraction(now), 0xFF1ED760.toInt())
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (currentState.isActive) post(progressTicker)
+        if (currentState.isActive && currentState.isPlaying) post(progressTicker)
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(progressTicker)
+        removeCallbacks(hideControlsRunnable)
         super.onDetachedFromWindow()
     }
 
@@ -591,19 +638,10 @@ class SpotifyCardView @JvmOverloads constructor(
             setPadding(pad, pad, pad, pad)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (filled) 0x2EFFFFFF else 0x14FFFFFF)
-                if (filled) setStroke(dp(1), 0x40FFFFFF)
+                setColor(if (filled) 0xFF1ED760.toInt() else 0x33FFFFFF)
             }
+            if (filled) setColorFilter(0xFF06130B.toInt())
             setOnClickListener { onClick() }
-        }
-    }
-
-    private fun createCardBackground(fillColor: Int, strokeColor: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24).toFloat()
-            setColor(fillColor)
-            setStroke(dp(1), strokeColor)
         }
     }
 
@@ -617,7 +655,7 @@ class SpotifyCardView @JvmOverloads constructor(
 }
 
 /**
- * Compact floating Now Playing pill shown at the bottom in Clock-Only mode when Spotify is playing.
+ * Compact floating Now Playing pill shown in Clock-Only mode when Spotify has a track.
  */
 class CompactSpotifyPillView @JvmOverloads constructor(
     context: Context,
@@ -640,8 +678,8 @@ class CompactSpotifyPillView @JvmOverloads constructor(
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(28).toFloat()
-            setColor(0xD8121721.toInt())
-            setStroke(dp(1), 0x33FFFFFF)
+            setColor(0xE0121212.toInt())
+            setStroke(dp(1), 0x26FFFFFF)
         }
 
         val thumbFrame = FrameLayout(context).apply {
@@ -682,15 +720,15 @@ class CompactSpotifyPillView @JvmOverloads constructor(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = rubikBold ?: Typeface.DEFAULT_BOLD
             maxLines = 1
-            maxWidth = dp(200)
+            maxWidth = dp(210)
             ellipsize = TextUtils.TruncateAt.END
         }
         artistView = TextView(context).apply {
-            setTextColor(0xFFB3BAC6.toInt())
+            setTextColor(0xFFA7A7A7.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = rubikSemiBold ?: Typeface.DEFAULT
             maxLines = 1
-            maxWidth = dp(200)
+            maxWidth = dp(210)
             ellipsize = TextUtils.TruncateAt.END
         }
         textCol.addView(titleView)
@@ -705,7 +743,7 @@ class CompactSpotifyPillView @JvmOverloads constructor(
 
     fun bind(state: NowPlayingState) {
         titleView.text = state.title
-        artistView.text = state.artist
+        artistView.text = if (state.isLastPlayed) "${state.artist} • Last played" else state.artist
         eqView.setPlaying(state.isPlaying)
         val bmp = state.albumArt
         if (bmp != null && !bmp.isRecycled) {
