@@ -23,6 +23,7 @@ import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import com.standbyclock.app.R
 import com.standbyclock.app.data.StandByPreferences
+import com.standbyclock.app.media.ListenBrainzClient
 import com.standbyclock.app.media.MediaRepository
 import com.standbyclock.app.media.NowPlayingState
 import com.standbyclock.app.media.SpotifyAuthManager
@@ -117,6 +118,7 @@ class StandByRootView @JvmOverloads constructor(
     private var currentConfig: StandByConfig = StandByPreferences.config.value
     private var currentMedia: NowPlayingState = MediaRepository.nowPlaying.value
     private var currentAuth: SpotifyAuthStatus = SpotifyAuthManager.status.value
+    private var currentLbConnected: Boolean = false
     private var currentSyncMessage: String = ""
     private var currentSyncError: Boolean = false
     private var burnInStep = 0
@@ -421,7 +423,9 @@ class StandByRootView @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         StandByPreferences.init(context)
+        ListenBrainzClient.init(context)
         SpotifyAuthManager.init(context)
+        ListenBrainzClient.startPolling(context)
         SpotifyWebApiClient.startPolling(context)
 
         val batteryIntent = context.registerReceiver(
@@ -438,13 +442,16 @@ class StandByRootView @JvmOverloads constructor(
                     StandByPreferences.config,
                     MediaRepository.nowPlaying,
                     SpotifyAuthManager.status,
-                    SpotifyWebApiClient.syncStatus
-                ) { cfg, media, auth, sync ->
+                    ListenBrainzClient.username,
+                    combine(ListenBrainzClient.syncStatus, SpotifyWebApiClient.syncStatus) { lb, sp -> lb to sp }
+                ) { cfg, media, auth, lbUser, (lbSync, spSync) ->
                     currentConfig = cfg
                     currentMedia = media
                     currentAuth = auth
-                    currentSyncMessage = sync.message
-                    currentSyncError = sync.isError
+                    currentLbConnected = lbUser.isNotBlank()
+                    val activeSync = if (lbUser.isNotBlank()) lbSync else spSync
+                    currentSyncMessage = activeSync.message
+                    currentSyncError = activeSync.isError
                 }.collect {
                     renderState()
                 }
@@ -456,6 +463,7 @@ class StandByRootView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        ListenBrainzClient.stopPolling()
         SpotifyWebApiClient.stopPolling()
         removeCallbacks(burnInRunnable)
         removeCallbacks(hideHudRunnable)
@@ -472,7 +480,7 @@ class StandByRootView @JvmOverloads constructor(
     private fun renderState() {
         val cfg = currentConfig
         val media = currentMedia
-        val linked = currentAuth.isConnected
+        val linked = currentAuth.isConnected || currentLbConnected
 
         closeBtn.visibility = if (showExitButtonInHud) VISIBLE else GONE
         settingsBtn.visibility = if (onSettingsRequested != null) VISIBLE else GONE

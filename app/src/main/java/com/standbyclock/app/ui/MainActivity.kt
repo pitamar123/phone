@@ -36,6 +36,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.standbyclock.app.R
 import com.standbyclock.app.data.StandByPreferences
+import com.standbyclock.app.media.ListenBrainzClient
 import com.standbyclock.app.media.MediaRepository
 import com.standbyclock.app.media.SpotifyAuthManager
 import com.standbyclock.app.media.SpotifyPkce
@@ -54,9 +55,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Always-horizontal fullscreen StandBy Clock experience.
- * Opens directly into the OLED Clock + Spotify MiniPlayer display, handles the
- * `standbyclock://callback` OAuth PKCE redirect from Brave browser, and provides
- * a clean horizontal Settings / Spotify Account overlay sheet on tap.
+ * Supports:
+ * - Free Spotify Sync via ListenBrainz (no Spotify Premium, no API key, works with Brave & all devices!)
+ * - Optional Spotify Premium Direct Web API PKCE (with cross-device playback controls)
  */
 class MainActivity : AppCompatActivity() {
 
@@ -68,11 +69,19 @@ class MainActivity : AppCompatActivity() {
     private var wasChargingOnStart: Boolean = false
     private lateinit var standByView: StandByRootView
     private lateinit var settingsOverlay: FrameLayout
+
+    // Free ListenBrainz Spotify Sync controls
+    private lateinit var lbUsernameInput: EditText
+    private lateinit var lbStatusText: TextView
+    private lateinit var lbClearBtn: TextView
+
+    // Optional Spotify Premium Web API controls
     private lateinit var clientIdInput: EditText
     private lateinit var spotifyAuthStatusText: TextView
     private lateinit var connectBtn: TextView
     private lateinit var disconnectBtn: TextView
     private lateinit var refreshBtn: TextView
+
     private lateinit var demoSwitch: SwitchCompat
     private lateinit var use24hSwitch: SwitchCompat
     private lateinit var nightDimSwitch: SwitchCompat
@@ -99,6 +108,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         StandByPreferences.init(this)
+        ListenBrainzClient.init(this)
         SpotifyAuthManager.init(this)
 
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -131,10 +141,21 @@ class MainActivity : AppCompatActivity() {
                 StandByPreferences.config,
                 SpotifyAuthManager.status,
                 MediaRepository.demoEnabled,
+                combine(ListenBrainzClient.username, ListenBrainzClient.syncStatus) { u, s -> u to s },
                 SpotifyWebApiClient.syncStatus
-            ) { cfg, auth, demo, sync ->
+            ) { cfg, auth, demo, (lbUser, lbSync), spSync ->
                 updatingUi = true
-                renderSettingsOverlay(cfg, auth.isConnected, auth.lastError, demo, sync.message, sync.isError)
+                renderSettingsOverlay(
+                    cfg = cfg,
+                    lbUser = lbUser,
+                    lbSyncMsg = lbSync.message,
+                    lbSyncErr = lbSync.isError,
+                    spotifyConnected = auth.isConnected,
+                    authError = auth.lastError,
+                    spSyncMsg = spSync.message,
+                    spSyncErr = spSync.isError,
+                    demoOn = demo
+                )
                 updatingUi = false
             }.collect { }
         }
@@ -235,7 +256,6 @@ class MainActivity : AppCompatActivity() {
         }
         backdrop.addView(panel)
 
-        // Top header bar
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -260,7 +280,6 @@ class MainActivity : AppCompatActivity() {
         )
         panel.addView(header)
 
-        // Horizontal 2-column body (left: Spotify Brave/All-Devices Connect, right: Clock & Charging)
         val columns = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -272,7 +291,7 @@ class MainActivity : AppCompatActivity() {
         panel.addView(columns)
 
         val leftScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.05f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.08f).apply {
                 marginEnd = dp(14)
             }
         }
@@ -287,19 +306,19 @@ class MainActivity : AppCompatActivity() {
         rightScroll.addView(rightCol)
         columns.addView(rightScroll)
 
-        // === LEFT COLUMN: Spotify Web API (Works with Brave + PC + Any Device!) ===
-        val spotifyCard = createSectionCard()
-        spotifyCard.addView(
+        // === PRIMARY CARD: FREE SPOTIFY SYNC (NO PREMIUM NEEDED!) ===
+        val lbCard = createSectionCard(highlightGreen = true)
+        lbCard.addView(
             TextView(this).apply {
-                text = "Spotify Account (Brave & All Devices)"
+                text = "Free Spotify Sync (Brave & All Devices)"
                 setTextColor(0xFF1ED760.toInt())
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
                 typeface = rubikBold ?: Typeface.DEFAULT_BOLD
             }
         )
-        spotifyAuthStatusText = TextView(this).apply {
+        lbStatusText = TextView(this).apply {
             setTextColor(0xFFB5C0D4.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = rubikSemiBold ?: Typeface.DEFAULT
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -309,11 +328,11 @@ class MainActivity : AppCompatActivity() {
                 bottomMargin = dp(8)
             }
         }
-        spotifyCard.addView(spotifyAuthStatusText)
+        lbCard.addView(lbStatusText)
 
-        spotifyCard.addView(
+        lbCard.addView(
             TextView(this).apply {
-                text = "1. Tap Dashboard → Create app → paste Redirect URI: standbyclock://callback → select Web API → Save.\n2. Paste your Client ID below & tap Connect Spotify (signs in via Brave)."
+                text = "Works on Spotify Free (no Premium or API key needed):\n1. Tap button below → create free ListenBrainz account → click Connect Spotify.\n2. Type your ListenBrainz username below & tap Save."
                 setTextColor(0xFF8F9BB3.toInt())
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 typeface = rubikSemiBold ?: Typeface.DEFAULT
@@ -324,39 +343,23 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        val helperRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        }
-        helperRow.addView(
-            createButton("Open Dashboard", filledColor = 0xFF212B3D.toInt(), textColor = Color.WHITE) {
-                openUrlInBrowser("https://developer.spotify.com/dashboard")
+        lbCard.addView(
+            createButton("Open ListenBrainz → Connect Spotify", filledColor = 0xFF212B3D.toInt(), textColor = Color.WHITE) {
+                openUrlInBrowser("https://listenbrainz.org/settings/music-services/details/")
             }.apply {
-                (layoutParams as? LinearLayout.LayoutParams)?.marginEnd = dp(8)
+                (layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(8)
             }
         )
-        helperRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
-        helperRow.addView(
-            createButton("Copy Redirect URI", filledColor = 0xFF212B3D.toInt(), textColor = Color.WHITE) {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Spotify Redirect URI", SpotifyPkce.REDIRECT_URI))
-                Toast.makeText(this, "Copied: ${SpotifyPkce.REDIRECT_URI}", Toast.LENGTH_SHORT).show()
-            }
-        )
-        spotifyCard.addView(helperRow)
 
-        clientIdInput = EditText(this).apply {
-            hint = "Paste Spotify Client ID here"
+        lbUsernameInput = EditText(this).apply {
+            hint = "Enter ListenBrainz username"
             setHintTextColor(0xFF64708A.toInt())
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = rubikSemiBold ?: Typeface.DEFAULT
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             isSingleLine = true
-            setText(SpotifyAuthManager.getClientId(this@MainActivity))
+            setText(ListenBrainzClient.username.value)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -367,39 +370,43 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(8) }
         }
-        spotifyCard.addView(clientIdInput)
+        lbCard.addView(lbUsernameInput)
 
-        val authActionRow = LinearLayout(this).apply {
+        val lbBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        connectBtn = createButton("Connect Spotify", filledColor = 0xFF1ED760.toInt(), textColor = 0xFF06140B.toInt()) {
-            val cid = clientIdInput.text.toString().trim()
-            if (cid.length < 16) {
-                Toast.makeText(this, "Please paste your Spotify Client ID first", Toast.LENGTH_SHORT).show()
-                return@createButton
+        lbBtnRow.addView(
+            createButton("Save & Sync", filledColor = 0xFF1ED760.toInt(), textColor = 0xFF06140B.toInt()) {
+                val u = lbUsernameInput.text.toString().trim()
+                if (u.isBlank()) {
+                    Toast.makeText(this, "Enter your ListenBrainz username first", Toast.LENGTH_SHORT).show()
+                    return@createButton
+                }
+                SpotifyAuthManager.disconnect(this)
+                MediaRepository.setDemoEnabled(false)
+                ListenBrainzClient.setUsername(this, u)
+                Toast.makeText(this, "Syncing Spotify via ListenBrainz ($u)…", Toast.LENGTH_SHORT).show()
+                closeSettingsOverlay()
             }
-            val url = SpotifyAuthManager.startAuthorizationUrl(this, cid)
-            openUrlInBrowser(url)
+        )
+        lbBtnRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
+        lbBtnRow.addView(
+            createButton("Refresh", filledColor = 0xFF212B3D.toInt(), textColor = Color.WHITE) {
+                ListenBrainzClient.triggerImmediateRefresh()
+                Toast.makeText(this, "Refreshing…", Toast.LENGTH_SHORT).show()
+            }
+        )
+        lbBtnRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
+        lbClearBtn = createButton("Clear", filledColor = 0x33FF453A, textColor = 0xFFFF7A70.toInt()) {
+            lbUsernameInput.setText("")
+            ListenBrainzClient.setUsername(this, "")
         }
-        refreshBtn = createButton("Refresh Song", filledColor = 0xFF212B3D.toInt(), textColor = Color.WHITE) {
-            SpotifyWebApiClient.triggerImmediateRefresh()
-            Toast.makeText(this, "Refreshing Spotify…", Toast.LENGTH_SHORT).show()
-        }
-        disconnectBtn = createButton("Disconnect", filledColor = 0x33FF453A, textColor = 0xFFFF7A70.toInt()) {
-            SpotifyAuthManager.disconnect(this)
-            Toast.makeText(this, "Disconnected from Spotify", Toast.LENGTH_SHORT).show()
-        }
-
-        authActionRow.addView(connectBtn)
-        authActionRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
-        authActionRow.addView(refreshBtn)
-        authActionRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
-        authActionRow.addView(disconnectBtn)
-        spotifyCard.addView(authActionRow)
-        leftCol.addView(spotifyCard)
+        lbBtnRow.addView(lbClearBtn)
+        lbCard.addView(lbBtnRow)
+        leftCol.addView(lbCard)
 
         // Charging Screen Saver shortcut card
         val chargeCard = createSectionCard()
@@ -413,7 +420,7 @@ class MainActivity : AppCompatActivity() {
         )
         chargeCard.addView(
             TextView(this).apply {
-                text = "Pick \"StandBy Clock\" → \"While charging\" in Android Screen Saver (or add a Samsung Routine: If Charging → Open StandBy Clock)."
+                text = "Pick \"StandBy Clock\" → \"While charging\" in Android Screen Saver (or Samsung Routine: If Charging → Open StandBy Clock)."
                 setTextColor(0xFF8F9BB3.toInt())
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 typeface = rubikSemiBold ?: Typeface.DEFAULT
@@ -436,6 +443,103 @@ class MainActivity : AppCompatActivity() {
             }
         )
         leftCol.addView(chargeCard)
+
+        // === OPTIONAL SECONDARY CARD: SPOTIFY PREMIUM DIRECT API ===
+        val spotifyCard = createSectionCard()
+        spotifyCard.addView(
+            TextView(this).apply {
+                text = "Spotify Premium Direct API (Optional)"
+                setTextColor(0xFF9BA8C0.toInt())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = rubikBold ?: Typeface.DEFAULT_BOLD
+            }
+        )
+        spotifyAuthStatusText = TextView(this).apply {
+            setTextColor(0xFF8F9BB3.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = rubikSemiBold ?: Typeface.DEFAULT
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(3)
+                bottomMargin = dp(6)
+            }
+        }
+        spotifyCard.addView(spotifyAuthStatusText)
+
+        val helperRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        helperRow.addView(
+            createButton("Dashboard", filledColor = 0xFF212B3D.toInt(), textColor = Color.WHITE) {
+                openUrlInBrowser("https://developer.spotify.com/dashboard")
+            }
+        )
+        helperRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
+        helperRow.addView(
+            createButton("Copy URI", filledColor = 0xFF212B3D.toInt(), textColor = Color.WHITE) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Spotify Redirect URI", SpotifyPkce.REDIRECT_URI))
+                Toast.makeText(this, "Copied: ${SpotifyPkce.REDIRECT_URI}", Toast.LENGTH_SHORT).show()
+            }
+        )
+        spotifyCard.addView(helperRow)
+
+        clientIdInput = EditText(this).apply {
+            hint = "Spotify Client ID (Premium required)"
+            setHintTextColor(0xFF64708A.toInt())
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = rubikSemiBold ?: Typeface.DEFAULT
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSingleLine = true
+            setText(SpotifyAuthManager.getClientId(this@MainActivity))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFF0A0D14.toInt())
+                setStroke(dp(1), 0xFF2D384F.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        spotifyCard.addView(clientIdInput)
+
+        val authActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        connectBtn = createButton("Connect", filledColor = 0xFF212B3D.toInt(), textColor = Color.WHITE) {
+            val cid = clientIdInput.text.toString().trim()
+            if (cid.length < 16) {
+                Toast.makeText(this, "Paste your Spotify Client ID first", Toast.LENGTH_SHORT).show()
+                return@createButton
+            }
+            val url = SpotifyAuthManager.startAuthorizationUrl(this, cid)
+            openUrlInBrowser(url)
+        }
+        refreshBtn = createButton("Refresh", filledColor = 0xFF212B3D.toInt(), textColor = Color.WHITE) {
+            SpotifyWebApiClient.triggerImmediateRefresh()
+        }
+        disconnectBtn = createButton("Disconnect", filledColor = 0x33FF453A, textColor = 0xFFFF7A70.toInt()) {
+            SpotifyAuthManager.disconnect(this)
+            Toast.makeText(this, "Disconnected Spotify API", Toast.LENGTH_SHORT).show()
+        }
+        authActionRow.addView(connectBtn)
+        authActionRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
+        authActionRow.addView(refreshBtn)
+        authActionRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
+        authActionRow.addView(disconnectBtn)
+        spotifyCard.addView(authActionRow)
+        leftCol.addView(spotifyCard)
 
         // === RIGHT COLUMN: Clock Theme, Style, Layout, Toggles ===
         val lookCard = createSectionCard()
@@ -522,29 +626,47 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderSettingsOverlay(
         cfg: StandByConfig,
+        lbUser: String,
+        lbSyncMsg: String,
+        lbSyncErr: Boolean,
         spotifyConnected: Boolean,
         authError: String?,
-        demoOn: Boolean,
-        syncMessage: String = "",
-        syncError: Boolean = false
+        spSyncMsg: String,
+        spSyncErr: Boolean,
+        demoOn: Boolean
     ) {
+        lbStatusText.text = when {
+            lbUser.isNotBlank() && lbSyncErr && lbSyncMsg.isNotBlank() -> lbSyncMsg
+            lbUser.isNotBlank() && lbSyncMsg.isNotBlank() -> "✓ $lbSyncMsg"
+            lbUser.isNotBlank() -> "✓ Connected as $lbUser — syncing Spotify live & last played…"
+            else -> "Recommended for Spotify Free — shows current & last played song from Brave or any device."
+        }
+        lbStatusText.setTextColor(
+            when {
+                lbUser.isNotBlank() && lbSyncErr -> 0xFFFF6B6B.toInt()
+                lbUser.isNotBlank() -> 0xFF1ED760.toInt()
+                else -> 0xFFB5C0D4.toInt()
+            }
+        )
+        lbClearBtn.visibility = if (lbUser.isNotBlank()) View.VISIBLE else View.GONE
+
         spotifyAuthStatusText.text = when {
             !authError.isNullOrBlank() -> "Error: $authError"
-            spotifyConnected && syncError && syncMessage.isNotBlank() -> syncMessage
-            spotifyConnected && syncMessage.isNotBlank() -> "✓ Connected • $syncMessage"
-            spotifyConnected -> "✓ Connected — syncing live song & last played track…"
-            else -> "Not connected yet — link once to show your current or last played Spotify song from Brave or any device."
+            spotifyConnected && spSyncErr && spSyncMsg.isNotBlank() -> spSyncMsg
+            spotifyConnected && spSyncMsg.isNotBlank() -> "✓ $spSyncMsg"
+            spotifyConnected -> "✓ Connected (requires Spotify Premium)"
+            else -> "Requires Spotify Premium (Spotify blocks Web API on Free accounts)."
         }
         spotifyAuthStatusText.setTextColor(
             when {
-                !authError.isNullOrBlank() || (spotifyConnected && syncError) -> 0xFFFF6B6B.toInt()
+                !authError.isNullOrBlank() || (spotifyConnected && spSyncErr) -> 0xFFFF6B6B.toInt()
                 spotifyConnected -> 0xFF1ED760.toInt()
-                else -> 0xFFB5C0D4.toInt()
+                else -> 0xFF8F9BB3.toInt()
             }
         )
         refreshBtn.visibility = if (spotifyConnected) View.VISIBLE else View.GONE
         disconnectBtn.visibility = if (spotifyConnected) View.VISIBLE else View.GONE
-        connectBtn.text = if (spotifyConnected) "Reconnect" else "Connect Spotify"
+        connectBtn.text = if (spotifyConnected) "Reconnect" else "Connect"
 
         demoSwitch.isChecked = demoOn
         use24hSwitch.isChecked = cfg.use24Hour
@@ -558,6 +680,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSettingsOverlay() {
+        val savedLb = ListenBrainzClient.username.value
+        if (lbUsernameInput.text.isNullOrBlank() && savedLb.isNotBlank()) {
+            lbUsernameInput.setText(savedLb)
+        }
         val savedCid = SpotifyAuthManager.getClientId(this)
         if (clientIdInput.text.isNullOrBlank() && savedCid.isNotBlank()) {
             clientIdInput.setText(savedCid)
@@ -611,7 +737,7 @@ class MainActivity : AppCompatActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     }
 
-    private fun createSectionCard(): LinearLayout {
+    private fun createSectionCard(highlightGreen: Boolean = false): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -619,7 +745,7 @@ class MainActivity : AppCompatActivity() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16).toFloat()
                 setColor(0xFF171D29.toInt())
-                setStroke(dp(1), 0xFF263044.toInt())
+                setStroke(dp(1), if (highlightGreen) 0xFF1ED760.toInt() else 0xFF263044.toInt())
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

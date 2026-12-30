@@ -88,6 +88,18 @@ class ClockAndMediaLogicTest {
     }
 
     @Test
+    fun listenBrainzUrls_encodeUsernameCleanly() {
+        assertEquals(
+            "https://api.listenbrainz.org/1/user/my_user/playing-now",
+            com.standbyclock.app.media.ListenBrainzParser.buildPlayingNowUrl(" my_user ")
+        )
+        assertEquals(
+            "https://api.listenbrainz.org/1/user/my_user/listens?count=1",
+            com.standbyclock.app.media.ListenBrainzParser.buildRecentListensUrl("my_user")
+        )
+    }
+
+    @Test
     fun normalizeDurationMs_handlesSecondsAndMilliseconds() {
         assertEquals(201_000L, MediaLogic.normalizeDurationMs(201L))
         assertEquals(201_000L, MediaLogic.normalizeDurationMs(201_000L))
