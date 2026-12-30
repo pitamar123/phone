@@ -1,11 +1,15 @@
-name: Build Android APK
+name: Build & Release Android APK
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,16 +28,63 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest
 
       - name: Build Release & Debug APKs
         run: ./gradlew assembleRelease assembleDebug
 
-      - name: Upload Release APK Artifact
+      - name: Prepare named APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk StandByClock-v1.0.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StandByClock-v1.0.0-debug.apk
+
+      - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
           name: StandByClock-APK
           path: |
-            app/build/outputs/apk/release/app-release.apk
-            app/build/outputs/apk/debug/app-debug.apk
+            StandByClock-v1.0.0.apk
+            StandByClock-v1.0.0-debug.apk
+
+      - name: Publish GitHub Release with APK
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          TAG="$TAG" python3 - <<'PY'
+          import os, textwrap
+          tag = os.environ["TAG"]
+          notes = f"""\
+          ## StandBy Clock {tag}
+
+          OLED bedside charging clock with giant overlapping translucent digits and live Spotify Now Playing display.
+
+          ### Features
+          - **Giant Overlapping OLED Clock**: Ultra-rounded translucent digits (Ocean Cyan default + Sunset, Neon Berry, Spotify Mint, Album Sync, and Night Red themes) with pulsing colon dots, next alarm badge, and OLED burn-in protection.
+          - **Live Spotify Now Playing**: Shows album artwork, song title, artist, animated equalizer, live progress bar, and play/pause/skip controls with no Spotify login required.
+          - **Charging Modes**: Native Android Screen Saver (`DreamService`) + optional Instant Auto-Launch when plugged in (auto-closes on unplug).
+
+          ### Install on your Android phone
+          1. Download **`StandByClock-v1.0.0.apk`** below and open it to install.
+          2. Open **StandBy Clock**, tap **Open Settings** (Step 1) to enable Notification Access for Spotify.
+          3. Tap **Screen Saver** (Step 2) to select **StandBy Clock** -> **While charging** (or toggle Step 3 for instant plug-in launch).
+          """
+          open("release-notes.md", "w").write(textwrap.dedent(notes).strip() + "\n")
+          PY
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" StandByClock-v1.0.0.apk --clobber
+          else
+            gh release create "$TAG" StandByClock-v1.0.0.apk \
+              --title "StandBy Clock ${TAG}" \
+              --notes-file release-notes.md \
+              --target main
+          fi
