@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">StandBy Clock</string>
+    <string name="dream_name">StandBy Clock</string>
+    <string name="media_listener_label">StandBy Clock (Spotify Display)</string>
+    <string name="charging_channel_name">Charging Auto-Launch</string>
+    <string name="charging_channel_desc">Listens for charger connection so StandBy Clock opens automatically when plugged in.</string>
+    <string name="charging_notif_title">StandBy Clock Ready</string>
+    <string name="charging_notif_text">Will launch automatically when your phone starts charging</string>
+</resources>
