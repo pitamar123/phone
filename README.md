@@ -19,7 +19,7 @@ An Android bedside charging clock inspired by iOS StandBy and Spotify MiniPlayer
   - **Tap once** for quick controls (Theme, Font, Layout, Night Dim, Exit)
 
 ## Download & Install APK
-1. Open the **[Releases](../../releases)** tab on your Android phone and download **`StandByClock-v1.0.0.apk`**.
+1. **Direct download (instant):** tap **[StandByClock-v1.0.0.apk](https://github.com/pitamar123/phone/raw/main/releases/StandByClock-v1.0.0.apk)** on your Android phone (also published automatically in **[Releases](https://github.com/pitamar123/phone/releases)**).
 2. Tap the downloaded APK and allow installing from your browser/Files app if prompted.
 3. Open **StandBy Clock** and complete the quick 2-tap setup:
    - Tap **Open Settings** on Step 1 and enable **StandBy Clock (Spotify Display)** under Notification Access.
